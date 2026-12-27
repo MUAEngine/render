@@ -200,7 +200,37 @@ of either side:
    making it depend on a pass that runs after it — reported, correctly, as a
    cycle.
 
-**Not yet written:** a Vulkan swapchain, the Metal and D3D12 backends.
+### Metal and D3D12 are stubs, deliberately
+
+[`mua-rhi-metal`](crates/mua-rhi-metal) and
+[`mua-rhi-d3d12`](crates/mua-rhi-d3d12) compile, implement `Device`, and
+return `Unsupported` from every call. They claim **no** capabilities — a stub
+advertising Vulkan-like features would make callers take code paths it cannot
+execute.
+
+They are stubs because Metal needs a Mac and D3D12 needs Windows. Writing
+either blind produces code that compiles and has **never executed**, validated
+by nothing — which is exactly the failure mode the Vulkan work avoided by
+checking against the software rasterizer, where the oracle caught a double
+Y-flip on the first run. There is no equivalent check for code that cannot be
+run at all.
+
+What each stub does carry is the **work enumerated**, in order, with the
+conventions that are easy to get wrong written down before anyone starts:
+
+- Both have `[0, 1]` clip depth and a top-left framebuffer origin, matching the
+  engine — so neither needs the depth remap or row flip the **GL** backend
+  does. GL is the odd one out, and knowing that up front saves the Y-flip bug
+  twice.
+- Both default to clockwise front faces where the engine winds
+  counter-clockwise.
+- D3D12 readback needs 256-byte row-pitch alignment, so its staging buffer is
+  **not** `width * height * 4` the way it is everywhere else. That is the
+  detail most likely to be missed.
+- `naga` already has `msl-out` and `hlsl-out`, so the existing build-script
+  shader path carries over to both.
+
+**Not yet written:** a Vulkan swapchain, and the two stubs above.
 
 Sequencing is deliberate, to control risk R3. GL comes first as the
 compatibility and bring-up backend

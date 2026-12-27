@@ -280,6 +280,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mua-rhi-d3d12"
+version = "2027.1.0"
+dependencies = [
+ "mua-math",
+ "mua-rhi",
+]
+
+[[package]]
 name = "mua-rhi-gl"
 version = "2027.1.0"
 dependencies = [
@@ -290,6 +298,14 @@ dependencies = [
  "mua-platform",
  "mua-rhi",
  "mua-rhi-cpu",
+]
+
+[[package]]
+name = "mua-rhi-metal"
+version = "2027.1.0"
+dependencies = [
+ "mua-math",
+ "mua-rhi",
 ]
 
 [[package]]
