@@ -17,7 +17,6 @@ pub struct EglContext {
     egl: khronos_egl::DynamicInstance<khronos_egl::EGL1_4>,
     display: khronos_egl::Display,
     context: khronos_egl::Context,
-    config: khronos_egl::Config,
     /// Present only when rendering to a window rather than headless.
     surface: Option<khronos_egl::Surface>,
 }
@@ -193,7 +192,7 @@ impl EglContext {
         egl.make_current(display, surface, surface, Some(context))
             .map_err(|e| err(format!("eglMakeCurrent failed: {e}")))?;
 
-        Ok(Self { egl, display, context, config, surface })
+        Ok(Self { egl, display, context, surface })
     }
 
     /// Presents the back buffer. No-op when headless.
