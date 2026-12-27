@@ -58,19 +58,72 @@ fn ortho_camera() -> Mat4 {
 /// not depend on mua-procgen.
 fn unit_cube() -> (Vec<Vertex>, Vec<u32>) {
     let faces: [(Vec3, [Vec3; 4]); 6] = [
-        (Vec3::Z, [Vec3::new(-0.5, -0.5, 0.5), Vec3::new(0.5, -0.5, 0.5), Vec3::new(0.5, 0.5, 0.5), Vec3::new(-0.5, 0.5, 0.5)]),
-        (-Vec3::Z, [Vec3::new(0.5, -0.5, -0.5), Vec3::new(-0.5, -0.5, -0.5), Vec3::new(-0.5, 0.5, -0.5), Vec3::new(0.5, 0.5, -0.5)]),
-        (Vec3::X, [Vec3::new(0.5, -0.5, 0.5), Vec3::new(0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, -0.5), Vec3::new(0.5, 0.5, 0.5)]),
-        (-Vec3::X, [Vec3::new(-0.5, -0.5, -0.5), Vec3::new(-0.5, -0.5, 0.5), Vec3::new(-0.5, 0.5, 0.5), Vec3::new(-0.5, 0.5, -0.5)]),
-        (Vec3::Y, [Vec3::new(-0.5, 0.5, 0.5), Vec3::new(0.5, 0.5, 0.5), Vec3::new(0.5, 0.5, -0.5), Vec3::new(-0.5, 0.5, -0.5)]),
-        (-Vec3::Y, [Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, 0.5), Vec3::new(-0.5, -0.5, 0.5)]),
+        (
+            Vec3::Z,
+            [
+                Vec3::new(-0.5, -0.5, 0.5),
+                Vec3::new(0.5, -0.5, 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(-0.5, 0.5, 0.5),
+            ],
+        ),
+        (
+            -Vec3::Z,
+            [
+                Vec3::new(0.5, -0.5, -0.5),
+                Vec3::new(-0.5, -0.5, -0.5),
+                Vec3::new(-0.5, 0.5, -0.5),
+                Vec3::new(0.5, 0.5, -0.5),
+            ],
+        ),
+        (
+            Vec3::X,
+            [
+                Vec3::new(0.5, -0.5, 0.5),
+                Vec3::new(0.5, -0.5, -0.5),
+                Vec3::new(0.5, 0.5, -0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+            ],
+        ),
+        (
+            -Vec3::X,
+            [
+                Vec3::new(-0.5, -0.5, -0.5),
+                Vec3::new(-0.5, -0.5, 0.5),
+                Vec3::new(-0.5, 0.5, 0.5),
+                Vec3::new(-0.5, 0.5, -0.5),
+            ],
+        ),
+        (
+            Vec3::Y,
+            [
+                Vec3::new(-0.5, 0.5, 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(0.5, 0.5, -0.5),
+                Vec3::new(-0.5, 0.5, -0.5),
+            ],
+        ),
+        (
+            -Vec3::Y,
+            [
+                Vec3::new(-0.5, -0.5, -0.5),
+                Vec3::new(0.5, -0.5, -0.5),
+                Vec3::new(0.5, -0.5, 0.5),
+                Vec3::new(-0.5, -0.5, 0.5),
+            ],
+        ),
     ];
     let mut vertices = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     for (normal, corners) in faces {
         let base = u32::try_from(vertices.len()).unwrap();
         for c in corners {
-            vertices.push(Vertex { position: c, normal, uv: Vec2::ZERO, color: [220, 180, 90, 255] });
+            vertices.push(Vertex {
+                position: c,
+                normal,
+                uv: Vec2::ZERO,
+                color: [220, 180, 90, 255],
+            });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
