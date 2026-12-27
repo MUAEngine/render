@@ -135,21 +135,11 @@ one remaps `z` and the readback flips rows.
   the frame graph can derive them from pass declarations.
 - **Framebuffers leak until the device drops.**
 
-### Vulkan device layer
+### Vulkan device selection
 
-`mua-rhi-vulkan` implements instance creation, physical-device selection
-(discrete preferred), queue-family discovery, logical-device creation, and
-**capability reporting derived from the device's real limits** — not a
-hardcoded table.
-
-It does **not** yet implement `Device`: no swapchain, no render pass, no
-pipeline, no command recording. Said plainly rather than hidden behind a
-half-working `Device` impl, because a backend that compiles and renders
-nothing wastes a day before you find out.
-
-What it is good for today is `VulkanDevice::probe()`, which answers "is Vulkan
-usable here, and what does it support?" — exactly what runtime backend
-selection needs to rank candidates.
+`probe()` reports capabilities derived from the device's real limits, not a
+hardcoded table, and does it **without creating a device** — which is what
+runtime backend ranking needs.
 
 ```
 vulkan 1.4.325 — NVIDIA GeForce RTX 3060 (discrete, 12288 MB device-local)
