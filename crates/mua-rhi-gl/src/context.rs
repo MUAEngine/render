@@ -48,6 +48,38 @@ impl EglContext {
     /// is unavailable, with each failed step named — so "the GL backend did not
     /// start" is actionable rather than mysterious.
     pub fn new() -> Result<Self, RhiError> {
+        Self::create(None)
+    }
+
+    /// Creates a context that presents into a native window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::NoBackendAvailable`] when EGL or a suitable context
+    /// is unavailable, [`RhiError::Unsupported`] on a platform without window
+    /// presentation, or [`RhiError::DeviceLost`] when the surface cannot be
+    /// created.
+    #[cfg(feature = "window")]
+    pub fn with_window(handle: mua_platform::RawHandle) -> Result<Self, RhiError> {
+        let (display, window) = handle.x11().ok_or_else(|| RhiError::Unsupported {
+            operation: "window presentation on this platform".to_owned(),
+            backend: "gl",
+        })?;
+        Self::create(Some((display, window)))
+    }
+
+    /// Shared setup. `window` is `None` for a headless context.
+    ///
+    /// The two paths genuinely differ and cannot share a config:
+    ///
+    /// - **Display.** Headless uses `EGL_DEFAULT_DISPLAY`; a window must use
+    ///   the X11 connection that owns it, or the driver hands back a display
+    ///   that cannot make surfaces for that connection.
+    /// - **Surface type.** A config chosen with `EGL_PBUFFER_BIT` is not
+    ///   required to support window surfaces. `eglCreateWindowSurface` may
+    ///   still succeed with one and then render nowhere — which is exactly
+    ///   what happened: the window stayed black with no GL error at all.
+    fn create(window: Option<(*mut std::ffi::c_void, u64)>) -> Result<Self, RhiError> {
         let mut tried: Vec<String> = Vec::new();
 
         // SAFETY: loads the system libEGL by soname. The returned instance owns
@@ -73,23 +105,44 @@ impl EglContext {
         egl.bind_api(khronos_egl::OPENGL_API)
             .map_err(|e| err(format!("eglBindAPI(OPENGL) failed: {e}")))?;
 
-        let attrs = [
-            khronos_egl::SURFACE_TYPE,
-            khronos_egl::PBUFFER_BIT,
-            khronos_egl::RENDERABLE_TYPE,
-            khronos_egl::OPENGL_BIT,
-            khronos_egl::RED_SIZE,
-            8,
-            khronos_egl::GREEN_SIZE,
-            8,
-            khronos_egl::BLUE_SIZE,
-            8,
-            khronos_egl::ALPHA_SIZE,
-            8,
-            khronos_egl::DEPTH_SIZE,
-            24,
-            khronos_egl::NONE,
-        ];
+        // A window config must advertise WINDOW_BIT; an alpha channel is
+        // omitted there so the config's native visual matches the 24-bit
+        // TrueColor visual an ordinary X11 window is created with.
+        let attrs = if window.is_some() {
+            vec![
+                khronos_egl::SURFACE_TYPE,
+                khronos_egl::WINDOW_BIT,
+                khronos_egl::RENDERABLE_TYPE,
+                khronos_egl::OPENGL_BIT,
+                khronos_egl::RED_SIZE,
+                8,
+                khronos_egl::GREEN_SIZE,
+                8,
+                khronos_egl::BLUE_SIZE,
+                8,
+                khronos_egl::DEPTH_SIZE,
+                24,
+                khronos_egl::NONE,
+            ]
+        } else {
+            vec![
+                khronos_egl::SURFACE_TYPE,
+                khronos_egl::PBUFFER_BIT,
+                khronos_egl::RENDERABLE_TYPE,
+                khronos_egl::OPENGL_BIT,
+                khronos_egl::RED_SIZE,
+                8,
+                khronos_egl::GREEN_SIZE,
+                8,
+                khronos_egl::BLUE_SIZE,
+                8,
+                khronos_egl::ALPHA_SIZE,
+                8,
+                khronos_egl::DEPTH_SIZE,
+                24,
+                khronos_egl::NONE,
+            ]
+        };
         let config = egl
             .choose_first_config(display, &attrs)
             .map_err(|e| err(format!("eglChooseConfig failed: {e}")))?
@@ -114,50 +167,33 @@ impl EglContext {
             RhiError::NoBackendAvailable { tried: tried.clone() }
         })?;
 
-        egl.make_current(display, None, None, Some(context))
+        let surface = match window {
+            None => None,
+            Some((_, win)) => {
+                // SAFETY: `win` is a live X11 window id owned by the caller's
+                // `Window`, which must outlive this context.
+                let s = unsafe {
+                    egl.create_window_surface(
+                        display,
+                        config,
+                        win as khronos_egl::NativeWindowType,
+                        None,
+                    )
+                }
+                .map_err(|e| {
+                    err(format!(
+                        "eglCreateWindowSurface failed: {e}. The window's visual may not \
+                         match the EGL config (RGB8 + 24-bit depth)."
+                    ))
+                })?;
+                Some(s)
+            }
+        };
+
+        egl.make_current(display, surface, surface, Some(context))
             .map_err(|e| err(format!("eglMakeCurrent failed: {e}")))?;
 
-        Ok(Self { egl, display, context, config, surface: None })
-    }
-
-    /// Creates a context that presents into a native window.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RhiError::NoBackendAvailable`] when EGL or a suitable context
-    /// is unavailable, or [`RhiError::DeviceLost`] when the window surface
-    /// cannot be created — which usually means the window's visual does not
-    /// match the chosen EGL config.
-    #[cfg(feature = "window")]
-    pub fn with_window(handle: mua_platform::RawHandle) -> Result<Self, RhiError> {
-        let mut ctx = Self::new()?;
-        let (_, window) = handle.x11().ok_or_else(|| RhiError::Unsupported {
-            operation: "window presentation on this platform".to_owned(),
-            backend: "gl",
-        })?;
-
-        // SAFETY: `window` is a live X11 window id owned by the caller's
-        // `Window`, which must outlive this context. The caller holds both.
-        let surface = unsafe {
-            ctx.egl.create_window_surface(
-                ctx.display,
-                ctx.config,
-                window as khronos_egl::NativeWindowType,
-                None,
-            )
-        }
-        .map_err(|e| {
-            err(format!(
-                "eglCreateWindowSurface failed: {e}. The window's visual may not match \
-                 the EGL config (RGBA8 + 24-bit depth)."
-            ))
-        })?;
-
-        ctx.egl
-            .make_current(ctx.display, Some(surface), Some(surface), Some(ctx.context))
-            .map_err(|e| err(format!("eglMakeCurrent on the window surface failed: {e}")))?;
-        ctx.surface = Some(surface);
-        Ok(ctx)
+        Ok(Self { egl, display, context, config, surface })
     }
 
     /// Presents the back buffer. No-op when headless.
