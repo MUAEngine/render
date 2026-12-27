@@ -89,7 +89,7 @@ impl std::ops::BitOr for TextureUsage {
 }
 
 /// Texel format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextureFormat {
     /// 8 bits per channel, unsigned normalized, 4 channels.

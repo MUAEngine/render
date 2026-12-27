@@ -25,7 +25,7 @@ See the [architecture overview](https://github.com/MUAEngine/docs/blob/main/anal
 | `mua-rhi-vulkan` | L3 | Vulkan, via `ash` |
 | `mua-rhi-metal` | L3 | Metal (macOS) |
 | `mua-rhi-d3d12` | L3 | D3D12 (Windows) |
-| `mua-render` | L4 | Rendering features — PBR forward+, clustered light culling |
+| `mua-render` | L4 | **Frame-graph driven rendering over the RHI** |
 
 Each backend is **feature-gated and independently absent**. A missing Vulkan
 SDK degrades to "that backend is unavailable", never to "the build is broken".
@@ -161,8 +161,46 @@ those are the ones that genuinely overlap with rendering — and falls back to a
 single family, because integrated GPUs commonly expose exactly one and code
 that assumes otherwise deadlocks there.
 
-**Not yet written:** Vulkan rendering, the Metal and D3D12 backends, and the
-frame graph's RHI integration.
+### The frame graph drives the RHI
+
+`mua-render` is the layer that was missing: the frame graph decided what runs
+and the RHI knew how to execute, and nothing connected them.
+
+```rust
+let mut frame = renderer.begin_frame(1920, 1080);
+let color = frame.create_texture("color", 1920, 1080, TextureFormat::Rgba8Unorm);
+let depth = frame.create_texture("depth", 1920, 1080, TextureFormat::Depth32Float);
+
+frame.add_pass("clear").writes(color).clear(ClearValue::BLACK);
+frame.add_pass("scene").reads(color).writes(color).depth(depth)
+     .draw(vertices, indices, mvp, CullMode::Back);
+
+renderer.execute(frame, &[color])?;
+```
+
+A culled pass **never touches the device**, and its texture is never
+allocated — a debug overlay that nobody consumes costs nothing, with no `if`
+at the call site. Transient textures with disjoint lifetimes share an
+allocation. `Renderer<D: Device>` is generic, so the whole thing costs nothing
+at the seam.
+
+10 integration tests on the software rasterizer, asserting on **actual
+pixels** — the only way to tell the graph produces a correct image rather than
+merely a plausible schedule.
+
+**Three bugs this integration exposed**, none of which showed up in unit tests
+of either side:
+
+1. The builder emitted `reads` and `writes` on one texture as two separate
+   declarations, which the graph correctly flagged as two ambiguous writers. A
+   pass doing both is a read-modify-write.
+2. The graph built its writer chain in **declaration order**, so a pass that
+   modifies a resource could be ordered before the pass that produces it.
+3. A reader inside a writer chain was pointed at the **last** writer overall,
+   making it depend on a pass that runs after it — reported, correctly, as a
+   cycle.
+
+**Not yet written:** a Vulkan swapchain, the Metal and D3D12 backends.
 
 Sequencing is deliberate, to control risk R3. GL comes first as the
 compatibility and bring-up backend

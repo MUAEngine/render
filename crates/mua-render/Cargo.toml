@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-render"
+description  = "MUA Engine — frame-graph driven rendering over the RHI"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-math.workspace = true
+mua-core = { git = "https://github.com/MUAEngine/core", branch = "main" }
+mua-rhi  = { path = "../mua-rhi" }
+
+[dev-dependencies]
+mua-rhi-cpu  = { path = "../mua-rhi-cpu" }
+mua-rhi-null = { path = "../mua-rhi-null" }
+
+[lints]
+workspace = true

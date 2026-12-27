@@ -227,16 +227,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mua-core"
+version = "2027.1.0"
+source = "git+https://github.com/MUAEngine/core?branch=main#046f3d33d44b0c142a3439783437e3967329a959"
+dependencies = [
+ "mua-math",
+ "mua-mem",
+]
+
+[[package]]
 name = "mua-math"
 version = "2027.1.0"
-source = "git+https://github.com/MUAEngine/core?branch=main#03abe005dac409cd3f4aa6c5b2391711bb9da71f"
+source = "git+https://github.com/MUAEngine/core?branch=main#046f3d33d44b0c142a3439783437e3967329a959"
+
+[[package]]
+name = "mua-mem"
+version = "2027.1.0"
+source = "git+https://github.com/MUAEngine/core?branch=main#046f3d33d44b0c142a3439783437e3967329a959"
 
 [[package]]
 name = "mua-platform"
 version = "2027.1.0"
-source = "git+https://github.com/MUAEngine/core?branch=main#03abe005dac409cd3f4aa6c5b2391711bb9da71f"
+source = "git+https://github.com/MUAEngine/core?branch=main#046f3d33d44b0c142a3439783437e3967329a959"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "mua-render"
+version = "2027.1.0"
+dependencies = [
+ "mua-core",
+ "mua-math",
+ "mua-rhi",
+ "mua-rhi-cpu",
+ "mua-rhi-null",
 ]
 
 [[package]]
