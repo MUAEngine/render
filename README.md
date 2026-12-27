@@ -1,0 +1,91 @@
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Maifee Ul Asad
+-->
+
+# MUA Engine — render
+
+> Author: **Maifee Ul Asad** · License: **MIT**
+
+The rendering subsystem: the RHI abstraction over native graphics APIs, one
+crate per backend, and the rendering features built on top.
+
+**Layers L3 and L4.** Depends on `core`; nothing in `core` depends on this.
+See the [architecture overview](https://github.com/MUAEngine/docs/blob/main/analysis/04-architecture-overview.md).
+
+---
+
+## Planned crates
+
+| Crate | Layer | What |
+|-------|-------|------|
+| `mua-rhi` | L3 | Traits and types only. **No backend dependency, links no graphics library.** |
+| `mua-rhi-null` | L3 | No-op backend, so core and tooling are testable headless |
+| `mua-rhi-vulkan` | L3 | Vulkan, via `ash` |
+| `mua-rhi-metal` | L3 | Metal (macOS) |
+| `mua-rhi-d3d12` | L3 | D3D12 (Windows) |
+| `mua-render` | L4 | Rendering features — PBR forward+, clustered light culling |
+
+Each backend is **feature-gated and independently absent**. A missing Vulkan
+SDK degrades to "that backend is unavailable", never to "the build is broken".
+This pattern is taken from ezEngine — see the
+[teardown](https://github.com/MUAEngine/study/blob/main/teardowns/ezengine.md).
+
+## Design position
+
+**Abstract up, not down.** The RHI sits close to the native APIs: explicit
+resource lifetimes, explicit synchronization, multi-threaded command recording,
+real descriptor models. Emulating a modern explicit API on top of an
+OpenGL-shaped abstraction loses far more than abstracting upward from the
+explicit ones.
+
+The cost is verbosity, and it is paid here at L3. Convenience lives at L4, never
+by weakening L3.
+
+Full reasoning, including why `wgpu` was considered and declined:
+[ADR-0007](https://github.com/MUAEngine/docs/blob/main/adr/0007-rhi-and-backend-selection.md).
+
+## The frame graph
+
+Resource state is owned by the frame graph in `core`, exclusively — declare,
+compile, execute. Barriers and transient-memory aliasing are *derived*, not
+hand-written at each call site, which is where most Vulkan bugs come from.
+
+This is also why `wgpu` was declined: it performs its own state tracking, so
+the engine would be tracking state on top of a layer already tracking state.
+
+## Build
+
+```bash
+make doctor                  # which backends this machine can build
+make                         # debug build, available backends only
+make test                    # runs against the null backend
+make ci
+```
+
+## Status
+
+**Scaffold. No code yet.**
+
+Sequencing is deliberate, to control risk R3: **Vulkan only through
+`2027.03`.** Metal and D3D12 begin at `2027.09`, once the RHI has been loaded
+by real work and is unlikely to churn. Writing three backends against an
+unproven abstraction would mean rewriting three backends.
+
+First deliverables: `mua-rhi` traits and `mua-rhi-null` at
+[`2027.01`](https://github.com/MUAEngine/docs/blob/main/analysis/08-roadmap.md); the Vulkan backend and a triangle at
+`2027.03`.
+
+## Open question
+
+**Shader authoring is not yet decided** — one source language cross-compiled per
+backend, versus per-backend sources. ezEngine ships three shader compilers,
+which is the honest cost of three bytecode formats. Deferred to an ADR in this
+repository once there is a renderer to decide it against.
+
+## Documentation
+
+[Architecture](https://github.com/MUAEngine/docs/blob/main/analysis/04-architecture-overview.md) ·
+[ADR-0007](https://github.com/MUAEngine/docs/blob/main/adr/0007-rhi-and-backend-selection.md) ·
+[Performance model](https://github.com/MUAEngine/docs/blob/main/analysis/06-performance-model.md) ·
+[Requirements](https://github.com/MUAEngine/docs/blob/main/analysis/03-requirements.md)
