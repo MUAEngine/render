@@ -232,6 +232,53 @@ impl GlDevice {
         Ok(())
     }
 
+    /// Reads the window's default framebuffer back to host memory.
+    ///
+    /// Exists because an X11 screenshot of a direct-rendered GL window captures
+    /// black — the X server never holds those pixels. This asks the driver for
+    /// them instead, which is the only way to verify what is actually on screen.
+    ///
+    /// Stalls. For verification and screenshots, not the frame loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::Unsupported`] when the device is headless.
+    pub fn read_window(&mut self, width: u32, height: u32) -> Result<Vec<u8>, RhiError> {
+        if !self.egl.has_surface() {
+            return Err(RhiError::Unsupported {
+                operation: "reading the default framebuffer on a headless device".to_owned(),
+                backend: "gl",
+            });
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let mut pixels = vec![0_u8; w * h * 4];
+        // SAFETY: context current with a window surface. Framebuffer 0 is the
+        // default framebuffer; `pixels` is exactly width*height*4 bytes.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.read_buffer(glow::BACK);
+            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            self.gl.read_pixels(
+                0,
+                0,
+                i32::try_from(width).unwrap_or(i32::MAX),
+                i32::try_from(height).unwrap_or(i32::MAX),
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+        }
+        // Bottom-up to top-down, as in `read_texture`.
+        let row = w * 4;
+        let mut flipped = vec![0_u8; pixels.len()];
+        for y in 0..h {
+            let src = (h - 1 - y) * row;
+            flipped[y * row..(y + 1) * row].copy_from_slice(&pixels[src..src + row]);
+        }
+        Ok(flipped)
+    }
+
     /// Creates a headless GL device.
     ///
     /// # Errors
