@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-rhi-gl"
+description  = "MUA Engine — OpenGL 4.3 backend, the compatibility and bring-up path"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-math.workspace = true
+mua-rhi = { path = "../mua-rhi" }
+glow        = "0.16"
+khronos-egl = { version = "6", features = ["dynamic"] }
+libloading  = "0.8"
+
+[dev-dependencies]
+# The software rasterizer is the correctness oracle these tests compare against.
+mua-rhi-cpu = { path = "../mua-rhi-cpu" }
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+missing_docs     = "deny"
+# FFI to a C API cannot be safe. Every block carries a SAFETY comment; see the
+# crate documentation for the invariants this backend maintains.
+unsafe_code      = "allow"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions  = "allow"
+must_use_candidate       = "allow"
+many_single_char_names   = "allow"
+similar_names            = "allow"
+cast_precision_loss      = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss           = "allow"

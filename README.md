@@ -21,6 +21,7 @@ See the [architecture overview](https://github.com/MUAEngine/docs/blob/main/anal
 |-------|-------|------|
 | `mua-rhi` | L3 | Traits and types only. **No backend dependency, links no graphics library.** |
 | `mua-rhi-null` | L3 | No-op backend, so core and tooling are testable headless |
+| `mua-rhi-gl` | L3 | **OpenGL 4.3 core**, headless via EGL. The compatibility and bring-up path. |
 | `mua-rhi-vulkan` | L3 | Vulkan, via `ash` |
 | `mua-rhi-metal` | L3 | Metal (macOS) |
 | `mua-rhi-d3d12` | L3 | D3D12 (Windows) |
@@ -66,8 +67,9 @@ make ci
 ## Status
 
 **Working:** `mua-rhi` (traits and types, links no graphics library),
-`mua-rhi-null` (headless), `mua-rhi-cpu` (software rasterizer).
-45 tests, zero clippy warnings, `make ci` passing.
+`mua-rhi-null` (headless), `mua-rhi-cpu` (software rasterizer), and
+`mua-rhi-gl` (**a real GPU backend**).
+50 tests, zero clippy warnings, `make ci` passing.
 
 The software rasterizer is real: perspective-correct, depth-tested,
 back-face-culled rasterization of indexed triangles with Lambertian shading.
@@ -76,8 +78,26 @@ covers every pixel, a half-screen triangle covers 45–55% of the target, the
 nearer surface survives regardless of draw order, geometry behind the camera
 does not wrap around, and the same scene renders byte-identically twice.
 
-**Not yet written:** the GL, Vulkan, Metal and D3D12 backends, and the frame
-graph.
+### The GL backend is real, and checked against the oracle
+
+`mua-rhi-gl` creates a surfaceless EGL context and renders to framebuffer
+objects, so it needs a GPU but **no display** — which is what lets `make ci`
+exercise a real GPU path. Verified on an NVIDIA RTX 3060, GL 4.3 core.
+
+Its shader's lighting model is the same calculation as the software
+rasterizer's, and the parity tests render the same scene on both and compare
+coverage, centroid placement and mean per-channel difference.
+
+That caught a real bug on first run: the vertex stage flipped Y *and* readback
+flipped rows, which cancelled out and returned a vertically mirrored image. The
+centroids came out 7.8 pixels apart, symmetric about the image centre. Without
+an oracle that is the kind of defect you find months later from a screenshot.
+
+GL is also **honestly ceiling-limited** — `capabilities()` reports no
+multi-threaded recording and no bindless, because GL has one implicit context
+and no descriptor model. It does not pretend otherwise.
+
+**Not yet written:** the Vulkan, Metal and D3D12 backends, and the frame graph.
 
 Sequencing is deliberate, to control risk R3. GL comes first as the
 compatibility and bring-up backend
