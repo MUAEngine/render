@@ -140,6 +140,46 @@ impl GlDevice {
         call: &DrawCall<'_>,
         transform: &Mat4,
     ) -> Result<(), RhiError> {
+        self.draw_to_window_inner(width, height, clear, call, transform, None)
+    }
+
+    /// Draws into the window's default framebuffer, sampling a texture.
+    ///
+    /// What a HUD needs: the same call with a font or sprite atlas bound.
+    ///
+    /// # Errors
+    ///
+    /// As [`GlDevice::draw_to_window`], plus
+    /// [`RhiError::InvalidTarget`] when the texture is a depth format.
+    pub fn draw_to_window_textured(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: Option<ClearValue>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: &GlTexture,
+    ) -> Result<(), RhiError> {
+        if texture.format.is_depth() {
+            return Err(RhiError::InvalidTarget {
+                reason: format!(
+                    "texture '{}' is a depth format; sampling needs colour",
+                    texture.label
+                ),
+            });
+        }
+        self.draw_to_window_inner(width, height, clear, call, transform, Some(texture.handle))
+    }
+
+    fn draw_to_window_inner(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: Option<ClearValue>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        sampled: Option<glow::Texture>,
+    ) -> Result<(), RhiError> {
         if !self.egl.has_surface() {
             return Err(RhiError::Unsupported {
                 operation: "drawing to a window on a headless device".to_owned(),
@@ -221,12 +261,18 @@ impl GlDevice {
                 self.light[2],
             );
             self.gl.uniform_1_f32(Some(&glow::NativeUniformLocation(2)), self.ambient);
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_texture(glow::TEXTURE_2D, sampled);
+            self.gl.uniform_1_i32(Some(&glow::NativeUniformLocation(3)), 0);
+            self.gl
+                .uniform_1_i32(Some(&glow::NativeUniformLocation(4)), i32::from(sampled.is_some()));
             self.gl.draw_elements(
                 glow::TRIANGLES,
                 i32::try_from(call.indices.len()).unwrap_or(i32::MAX),
                 glow::UNSIGNED_INT,
                 0,
             );
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
             self.gl.bind_vertex_array(None);
         }
         Ok(())
