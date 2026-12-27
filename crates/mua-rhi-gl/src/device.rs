@@ -536,10 +536,7 @@ impl Device for GlDevice {
             compute: true, // 4.3 has compute shaders
             indirect_draw: true,
             texture_readback: true,
-            // No sampler path yet in this backend. Advertised rather than
-            // silently drawing untextured, so a caller can draw flat and say
-            // why instead of showing a black model.
-            texture_sampling: false,
+            texture_sampling: true,
             max_texture_size: self.max_texture_size,
         }
     }
@@ -750,8 +747,189 @@ impl Device for GlDevice {
         call: &DrawCall<'_>,
         transform: &Mat4,
     ) -> Result<(), RhiError> {
+        self.draw_inner(target, depth.map(|d| &*d), call, transform, None)
+    }
+
+    fn draw_indexed_textured(
+        &mut self,
+        target: &mut Self::Texture,
+        depth: Option<&mut Self::Texture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: &Self::Texture,
+    ) -> Result<(), RhiError> {
+        if texture.format.is_depth() {
+            // Reading depth as colour produces a plausible-looking image from
+            // reinterpreted bits, which is worse than an error.
+            return Err(RhiError::InvalidTarget {
+                reason: format!(
+                    "texture '{}' is a depth format; sampling needs colour",
+                    texture.label
+                ),
+            });
+        }
+        self.draw_inner(target, depth.map(|d| &*d), call, transform, Some(texture.handle))
+    }
+
+    fn upload_texture(&mut self, texture: &mut Self::Texture, data: &[u8]) -> Result<(), RhiError> {
+        let expected =
+            texture.width as usize * texture.height as usize * texture.format.bytes_per_texel();
+        if texture.format.is_depth() {
+            return Err(RhiError::InvalidTarget {
+                reason: format!(
+                    "texture '{}' is a depth format; upload needs colour",
+                    texture.label
+                ),
+            });
+        }
+        if data.len() != expected {
+            return Err(RhiError::OutOfBounds {
+                what: format!("upload to '{}'", texture.label),
+                index: data.len(),
+                limit: expected,
+            });
+        }
+        let (fmt, ty) = Self::upload_format(texture.format)?;
+        let handle = texture.handle;
+        let (width, height) = (texture.width, texture.height);
+        // SAFETY: context current; the handle belongs to this device, and the
+        // slice is exactly `width * height * bytes_per_texel` long, which is
+        // what `glTexSubImage2D` reads for this format and type.
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(handle));
+            // Rows are tightly packed. The default is 4-byte alignment, which
+            // corrupts any image whose row length is not a multiple of four —
+            // a 3-pixel-wide RGB texture, say — by reading padding that is not
+            // there.
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                i32::try_from(width).unwrap_or(i32::MAX),
+                i32::try_from(height).unwrap_or(i32::MAX),
+                fmt,
+                ty,
+                glow::PixelUnpackData::Slice(Some(data)),
+            );
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        Ok(())
+    }
+
+    fn set_texture_filter(
+        &mut self,
+        texture: &mut Self::Texture,
+        filter: mua_rhi::TextureFilter,
+    ) -> Result<(), RhiError> {
+        let mode = match filter {
+            mua_rhi::TextureFilter::Linear => glow::LINEAR,
+            mua_rhi::TextureFilter::Nearest => glow::NEAREST,
+        };
+        let handle = texture.handle;
+        // SAFETY: context current; the handle belongs to this device.
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(handle));
+            let mode = i32::try_from(mode).unwrap_or(0x2601);
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, mode);
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mode);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        Ok(())
+    }
+
+    fn finish_blocking(&mut self) -> Result<(), RhiError> {
+        // SAFETY: context current. glFinish takes no arguments.
+        unsafe { self.gl.finish() };
+        Ok(())
+    }
+
+    fn read_texture(&mut self, texture: &Self::Texture) -> Result<Vec<u8>, RhiError> {
+        if !texture.usage.contains(TextureUsage::COPY_SRC) {
+            return Err(RhiError::InvalidTarget {
+                reason: format!("texture '{}' was created without COPY_SRC", texture.label),
+            });
+        }
+        if texture.format.is_depth() {
+            return Err(RhiError::Unsupported {
+                operation: "depth texture readback".to_owned(),
+                backend: "gl",
+            });
+        }
+        let fbo = texture.fbo.ok_or_else(|| RhiError::InvalidTarget {
+            reason: format!("texture '{}' has no framebuffer to read from", texture.label),
+        })?;
+
+        let w = texture.width as usize;
+        let h = texture.height as usize;
+        let mut pixels = vec![0_u8; w * h * 4];
+
+        // SAFETY: context current; `pixels` is exactly width*height*4 bytes,
+        // which is what RGBA/UNSIGNED_BYTE readback of this region writes.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            self.gl.read_buffer(glow::COLOR_ATTACHMENT0);
+            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            self.gl.read_pixels(
+                0,
+                0,
+                i32::try_from(texture.width).unwrap_or(i32::MAX),
+                i32::try_from(texture.height).unwrap_or(i32::MAX),
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        }
+
+        // `glReadPixels` returns rows starting at the framebuffer's bottom-left
+        // origin; the engine's convention is row 0 at the top. This is the
+        // ONLY Y correction in the backend — the vertex stage deliberately does
+        // not flip, because flipping in both places cancels out.
+        let row = w * 4;
+        let mut flipped = vec![0_u8; pixels.len()];
+        for y in 0..h {
+            let src = (h - 1 - y) * row;
+            flipped[y * row..(y + 1) * row].copy_from_slice(&pixels[src..src + row]);
+        }
+        Ok(flipped)
+    }
+}
+
+/// Reinterprets a slice of `#[repr(C)]` plain data as bytes for upload.
+fn bytes_of<T>(data: &[T]) -> &[u8] {
+    // SAFETY: `T` here is always `Vertex` or `u32`, both plain data with no
+    // padding that matters and no pointers. The resulting slice borrows `data`,
+    // so it cannot outlive it, and the length is computed from `size_of`.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
+}
+
+impl Drop for GlDevice {
+    fn drop(&mut self) {
+        // SAFETY: context current; every handle was created by this device and
+        // is deleted exactly once.
+        unsafe {
+            self.gl.delete_program(self.program);
+            self.gl.delete_vertex_array(self.vao);
+            self.gl.delete_buffer(self.vbo);
+            self.gl.delete_buffer(self.ebo);
+        }
+    }
+}
+
+impl GlDevice {
+    /// The shared body of a textured and an untextured draw.
+    fn draw_inner(
+        &mut self,
+        target: &GlTexture,
+        depth: Option<&GlTexture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        sampled: Option<glow::Texture>,
+    ) -> Result<(), RhiError> {
         let fbo = Self::check_target(target)?;
-        let depth_handle = Self::validate_draw(target, depth.as_deref(), call)?;
+        let depth_handle = Self::validate_draw(target, depth, call)?;
 
         self.draw_calls += 1;
         self.triangles_submitted += (call.indices.len() / 3) as u64;
@@ -834,6 +1012,15 @@ impl Device for GlDevice {
             );
             self.gl.uniform_1_f32(Some(&glow::NativeUniformLocation(2)), self.ambient);
 
+            // Texture unit 0, bound for this draw only. The sampler uniform is
+            // the unit number, not the texture name — a distinction that
+            // produces a black model when it is got wrong.
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_texture(glow::TEXTURE_2D, sampled);
+            self.gl.uniform_1_i32(Some(&glow::NativeUniformLocation(3)), 0);
+            self.gl
+                .uniform_1_i32(Some(&glow::NativeUniformLocation(4)), i32::from(sampled.is_some()));
+
             self.gl.draw_elements(
                 glow::TRIANGLES,
                 i32::try_from(call.indices.len()).unwrap_or(i32::MAX),
@@ -841,87 +1028,30 @@ impl Device for GlDevice {
                 0,
             );
 
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
             self.gl.bind_vertex_array(None);
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         Ok(())
     }
+}
 
-    fn finish_blocking(&mut self) -> Result<(), RhiError> {
-        // SAFETY: context current. glFinish takes no arguments.
-        unsafe { self.gl.finish() };
-        Ok(())
-    }
-
-    fn read_texture(&mut self, texture: &Self::Texture) -> Result<Vec<u8>, RhiError> {
-        if !texture.usage.contains(TextureUsage::COPY_SRC) {
-            return Err(RhiError::InvalidTarget {
-                reason: format!("texture '{}' was created without COPY_SRC", texture.label),
-            });
-        }
-        if texture.format.is_depth() {
-            return Err(RhiError::Unsupported {
-                operation: "depth texture readback".to_owned(),
+impl GlDevice {
+    /// The GL format and type a texture's texels are uploaded as.
+    ///
+    /// Separate from the triple used at creation because an upload names the
+    /// *client* layout, not the internal one — passing the internal format
+    /// here is accepted by some drivers and silently wrong on others.
+    fn upload_format(format: TextureFormat) -> Result<(u32, u32), RhiError> {
+        match format {
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => {
+                Ok((glow::RGBA, glow::UNSIGNED_BYTE))
+            }
+            TextureFormat::R8Unorm => Ok((glow::RED, glow::UNSIGNED_BYTE)),
+            other => Err(RhiError::Unsupported {
+                operation: format!("uploading texture format {other:?}"),
                 backend: "gl",
-            });
-        }
-        let fbo = texture.fbo.ok_or_else(|| RhiError::InvalidTarget {
-            reason: format!("texture '{}' has no framebuffer to read from", texture.label),
-        })?;
-
-        let w = texture.width as usize;
-        let h = texture.height as usize;
-        let mut pixels = vec![0_u8; w * h * 4];
-
-        // SAFETY: context current; `pixels` is exactly width*height*4 bytes,
-        // which is what RGBA/UNSIGNED_BYTE readback of this region writes.
-        unsafe {
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            self.gl.read_buffer(glow::COLOR_ATTACHMENT0);
-            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            self.gl.read_pixels(
-                0,
-                0,
-                i32::try_from(texture.width).unwrap_or(i32::MAX),
-                i32::try_from(texture.height).unwrap_or(i32::MAX),
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        }
-
-        // `glReadPixels` returns rows starting at the framebuffer's bottom-left
-        // origin; the engine's convention is row 0 at the top. This is the
-        // ONLY Y correction in the backend — the vertex stage deliberately does
-        // not flip, because flipping in both places cancels out.
-        let row = w * 4;
-        let mut flipped = vec![0_u8; pixels.len()];
-        for y in 0..h {
-            let src = (h - 1 - y) * row;
-            flipped[y * row..(y + 1) * row].copy_from_slice(&pixels[src..src + row]);
-        }
-        Ok(flipped)
-    }
-}
-
-/// Reinterprets a slice of `#[repr(C)]` plain data as bytes for upload.
-fn bytes_of<T>(data: &[T]) -> &[u8] {
-    // SAFETY: `T` here is always `Vertex` or `u32`, both plain data with no
-    // padding that matters and no pointers. The resulting slice borrows `data`,
-    // so it cannot outlive it, and the length is computed from `size_of`.
-    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
-}
-
-impl Drop for GlDevice {
-    fn drop(&mut self) {
-        // SAFETY: context current; every handle was created by this device and
-        // is deleted exactly once.
-        unsafe {
-            self.gl.delete_program(self.program);
-            self.gl.delete_vertex_array(self.vao);
-            self.gl.delete_buffer(self.vbo);
-            self.gl.delete_buffer(self.ebo);
+            }),
         }
     }
 }

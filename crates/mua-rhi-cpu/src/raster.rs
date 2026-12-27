@@ -23,7 +23,7 @@
 
 use crate::{to_u8, CpuDevice, CpuTexture};
 use mua_math::{Mat4, Vec2, Vec3};
-use mua_rhi::{CullMode, DrawCall, RhiError, TextureUsage};
+use mua_rhi::{CullMode, DrawCall, RhiError, TextureFilter, TextureUsage};
 
 /// A vertex after transformation, ready to rasterize.
 #[derive(Clone, Copy)]
@@ -161,15 +161,16 @@ struct Shading<'a> {
     texture: Option<&'a CpuTexture>,
 }
 
-/// Samples an `Rgba8Unorm` texture, bilinearly, wrapping at the edges.
+/// Samples an `Rgba8Unorm` texture, wrapping at the edges.
 ///
-/// Bilinear rather than nearest because this backend is the **oracle**: GL and
-/// Vulkan default to linear filtering, and an oracle that disagrees with every
-/// real backend by construction cannot tell a filtering difference from a bug.
+/// Linear by default, because this backend is the **oracle** and GL defaults to
+/// linear: an oracle that disagreed with every real backend by construction
+/// could not tell a filtering difference from a bug. Nearest when the texture
+/// asks for it, which is what pixel art needs — a 16×16 sprite filtered
+/// linearly is a blur, and no amount of art direction fixes it.
 ///
 /// Wrapping, rather than clamping, because that is the glTF default sampler
-/// mode and what a tiling texture needs. The engine has no sampler state yet —
-/// when it does, this reads it instead of assuming.
+/// mode and what a tiling texture needs.
 fn sample(texture: &CpuTexture, uv: Vec2) -> [f32; 4] {
     let width = i64::from(texture.width);
     let height = i64::from(texture.height);
@@ -177,6 +178,31 @@ fn sample(texture: &CpuTexture, uv: Vec2) -> [f32; 4] {
         // A texture with no pixels modulates by white, which draws the
         // geometry untextured rather than black.
         return [1.0; 4];
+    }
+
+    let wrap = |v: f32, n: i64| -> usize {
+        let i = v as i64;
+        (i.rem_euclid(n)) as usize
+    };
+    let texel = |tx: usize, ty: usize| -> [f32; 4] {
+        let at = (ty * width as usize + tx) * 4;
+        let d = &texture.data;
+        [
+            f32::from(d[at]) / 255.0,
+            f32::from(d[at + 1]) / 255.0,
+            f32::from(d[at + 2]) / 255.0,
+            f32::from(d[at + 3]) / 255.0,
+        ]
+    };
+
+    if texture.filter == TextureFilter::Nearest {
+        // No half-texel offset and no blend: the texel the coordinate lands in,
+        // whole. `floor` rather than a cast, so a negative coordinate rounds
+        // the same way a positive one does.
+        return texel(
+            wrap((uv.x * width as f32).floor(), width),
+            wrap((uv.y * height as f32).floor(), height),
+        );
     }
 
     // Half-texel offset: texel centres, not corners. Without it the whole
@@ -191,23 +217,9 @@ fn sample(texture: &CpuTexture, uv: Vec2) -> [f32; 4] {
 
     // `rem_euclid` so a negative coordinate wraps to the far side rather than
     // to a negative index.
-    let wrap = |v: f32, n: i64| -> usize {
-        let i = v as i64;
-        (i.rem_euclid(n)) as usize
-    };
     let xs = [wrap(x0, width), wrap(x0 + 1.0, width)];
     let ys = [wrap(y0, height), wrap(y0 + 1.0, height)];
 
-    let texel = |tx: usize, ty: usize| -> [f32; 4] {
-        let at = (ty * width as usize + tx) * 4;
-        let d = &texture.data;
-        [
-            f32::from(d[at]) / 255.0,
-            f32::from(d[at + 1]) / 255.0,
-            f32::from(d[at + 2]) / 255.0,
-            f32::from(d[at + 3]) / 255.0,
-        ]
-    };
     let (c00, c10, c01, c11) =
         (texel(xs[0], ys[0]), texel(xs[1], ys[0]), texel(xs[0], ys[1]), texel(xs[1], ys[1]));
 

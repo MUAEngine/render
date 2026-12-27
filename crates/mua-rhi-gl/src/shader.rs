@@ -38,10 +38,12 @@ layout(location = 0) uniform mat4 u_mvp;
 
 out vec3 v_normal;
 out vec4 v_color;
+out vec2 v_uv;
 
 void main() {
     v_normal = a_normal;
     v_color  = a_color;
+    v_uv     = a_uv;
 
     vec4 clip = u_mvp * vec4(a_position, 1.0);
 
@@ -57,9 +59,12 @@ pub const FRAGMENT_SRC: &str = r"#version 430 core
 
 in vec3 v_normal;
 in vec4 v_color;
+in vec2 v_uv;
 
 layout(location = 1) uniform vec3  u_light;    // direction light TRAVELS, unit
 layout(location = 2) uniform float u_ambient;
+layout(location = 3) uniform sampler2D u_texture;
+layout(location = 4) uniform int   u_textured; // 0 or 1
 
 out vec4 o_color;
 
@@ -69,6 +74,11 @@ void main() {
     float lambert = max(dot(n, -u_light), 0.0);
     float shade   = clamp(u_ambient + (1.0 - u_ambient) * lambert, 0.0, 1.0);
 
-    o_color = vec4(v_color.rgb * shade, v_color.a);
+    // The texture modulates the vertex colour rather than replacing it, which
+    // is what glTF's base-colour factor and base-colour texture mean together.
+    // Matching `mua_rhi_cpu` exactly is what keeps the parity test meaningful.
+    vec4 texel = u_textured != 0 ? texture(u_texture, v_uv) : vec4(1.0);
+
+    o_color = vec4(v_color.rgb * texel.rgb * shade, v_color.a * texel.a);
 }
 ";

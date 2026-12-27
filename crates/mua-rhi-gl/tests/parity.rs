@@ -409,3 +409,178 @@ fn gl_is_deterministic_across_runs() {
     let b = render(&mut gl, &vertices, &indices, CullMode::Back);
     assert_eq!(a, b, "the same scene must render identically twice on the same device");
 }
+
+// ---------------------------------------------------------------------------
+// Texture sampling
+// ---------------------------------------------------------------------------
+
+/// A screen-filling quad with UVs over the whole texture.
+fn textured_quad() -> (Vec<Vertex>, Vec<u32>) {
+    let n = Vec3::Z;
+    let white = [255, 255, 255, 255];
+    (
+        vec![
+            Vertex {
+                position: Vec3::new(-0.9, 0.9, 0.0),
+                normal: n,
+                uv: Vec2::new(0.0, 0.0),
+                color: white,
+            },
+            Vertex {
+                position: Vec3::new(0.9, 0.9, 0.0),
+                normal: n,
+                uv: Vec2::new(1.0, 0.0),
+                color: white,
+            },
+            Vertex {
+                position: Vec3::new(0.9, -0.9, 0.0),
+                normal: n,
+                uv: Vec2::new(1.0, 1.0),
+                color: white,
+            },
+            Vertex {
+                position: Vec3::new(-0.9, -0.9, 0.0),
+                normal: n,
+                uv: Vec2::new(0.0, 1.0),
+                color: white,
+            },
+        ],
+        vec![0, 1, 2, 0, 2, 3],
+    )
+}
+
+/// A 4×4 checkerboard of two strongly different colours.
+fn checker() -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            if (x + y) % 2 == 0 {
+                pixels.extend_from_slice(&[232, 186, 74, 255]);
+            } else {
+                pixels.extend_from_slice(&[40, 60, 120, 255]);
+            }
+        }
+    }
+    pixels
+}
+
+/// Renders the textured quad on one backend, with the requested filter.
+fn render_textured<D: Device>(device: &mut D, filter: mua_rhi::TextureFilter) -> Vec<u8> {
+    let (vertices, indices) = textured_quad();
+    let mut color = device
+        .create_texture(&TextureDesc {
+            label: "parity-color",
+            width: W,
+            height: H,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage::RENDER_TARGET | TextureUsage::COPY_SRC,
+        })
+        .expect("color");
+    let mut depth = device
+        .create_texture(&TextureDesc {
+            label: "parity-depth",
+            width: W,
+            height: H,
+            format: TextureFormat::Depth32Float,
+            usage: TextureUsage::RENDER_TARGET,
+        })
+        .expect("depth");
+    let mut sampled = device
+        .create_texture(&TextureDesc {
+            label: "parity-sampled",
+            width: 4,
+            height: 4,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage::COPY_DST,
+        })
+        .expect("sampled");
+    device.upload_texture(&mut sampled, &checker()).expect("upload");
+    device.set_texture_filter(&mut sampled, filter).expect("filter");
+
+    device
+        .clear(&mut color, ClearValue::Color { r: BG[0], g: BG[1], b: BG[2], a: BG[3] })
+        .expect("clear");
+    device.clear(&mut depth, ClearValue::FAR).expect("clear depth");
+    device
+        .draw_indexed_textured(
+            &mut color,
+            Some(&mut depth),
+            &DrawCall {
+                vertices: &vertices,
+                indices: &indices,
+                viewport: Viewport::full(W, H),
+                cull: CullMode::None,
+            },
+            &Mat4::IDENTITY,
+            &sampled,
+        )
+        .expect("draw");
+    device.finish_blocking().expect("finish");
+    device.read_texture(&color).expect("readback")
+}
+
+#[test]
+fn gl_samples_a_texture_the_same_way_the_oracle_does() {
+    // Without this, "the model is black on the GPU" is a screenshot and a
+    // guess. ADR-0010 appointed the software rasterizer as the oracle; this is
+    // the texture path checked against it.
+    let Some(mut gl) = gl_device() else { return };
+    let mut cpu =
+        CpuDevice::new().with_light(Vec3::new(LIGHT[0], LIGHT[1], LIGHT[2])).with_ambient(AMBIENT);
+    assert!(gl.capabilities().texture_sampling, "the GL backend should advertise sampling");
+
+    let gl_px = render_textured(&mut gl, mua_rhi::TextureFilter::Linear);
+    let cpu_px = render_textured(&mut cpu, mua_rhi::TextureFilter::Linear);
+
+    let gl_cov = coverage(&gl_px);
+    assert!(gl_cov > 1000, "GL drew almost nothing: {gl_cov}");
+
+    let (gx, gy) = centroid(&gl_px).expect("GL centroid");
+    let (cx, cy) = centroid(&cpu_px).expect("CPU centroid");
+    assert!(
+        (gx - cx).abs() < 2.0 && (gy - cy).abs() < 2.0,
+        "centroids disagree: GL ({gx:.1}, {gy:.1}) vs CPU ({cx:.1}, {cy:.1}) — \
+         a flipped V coordinate would look exactly like this"
+    );
+
+    let diff = mean_abs_diff(&gl_px, &cpu_px);
+    assert!(diff < 16.0, "the sampled images differ too much: mean abs diff {diff:.2}/255");
+}
+
+#[test]
+fn gl_and_the_oracle_agree_on_nearest_filtering() {
+    // Pixel art is the case: a sprite filtered linearly is a blur, and a
+    // backend that quietly ignores the request produces exactly that.
+    let Some(mut gl) = gl_device() else { return };
+    let mut cpu =
+        CpuDevice::new().with_light(Vec3::new(LIGHT[0], LIGHT[1], LIGHT[2])).with_ambient(AMBIENT);
+
+    let gl_px = render_textured(&mut gl, mua_rhi::TextureFilter::Nearest);
+    let cpu_px = render_textured(&mut cpu, mua_rhi::TextureFilter::Nearest);
+
+    let diff = mean_abs_diff(&gl_px, &cpu_px);
+    assert!(diff < 16.0, "nearest-filtered images differ: mean abs diff {diff:.2}/255");
+
+    // And nearest must actually differ from linear: a 4×4 checkerboard
+    // stretched over 230 pixels has hard edges one way and gradients the other.
+    let linear_px = render_textured(&mut gl, mua_rhi::TextureFilter::Linear);
+    let between = mean_abs_diff(&gl_px, &linear_px);
+    assert!(
+        between > 3.0,
+        "nearest and linear look identical: {between:.2}/255 — the filter was ignored"
+    );
+}
+
+#[test]
+fn an_untextured_draw_is_unchanged_now_that_sampling_exists() {
+    // The textured path added a branch to the shader. This is the test that the
+    // branch does not change the other side of itself.
+    let Some(mut gl) = gl_device() else { return };
+    let mut cpu =
+        CpuDevice::new().with_light(Vec3::new(LIGHT[0], LIGHT[1], LIGHT[2])).with_ambient(AMBIENT);
+    let (vertices, indices) = cube();
+    let gl_px = render(&mut gl, &vertices, &indices, CullMode::Back);
+    let cpu_px = render(&mut cpu, &vertices, &indices, CullMode::Back);
+    let diff = mean_abs_diff(&gl_px, &cpu_px);
+    assert!(diff < 12.0, "untextured parity regressed: {diff:.2}/255");
+}

@@ -48,7 +48,8 @@ mod types;
 
 pub use error::RhiError;
 pub use resource::{
-    Buffer, BufferDesc, BufferUsage, Texture, TextureDesc, TextureFormat, TextureUsage,
+    Buffer, BufferDesc, BufferUsage, Texture, TextureDesc, TextureFilter, TextureFormat,
+    TextureUsage,
 };
 pub use types::{
     BackendKind, Capabilities, ClearValue, CullMode, DrawCall, Rect, Vertex, Viewport,
@@ -142,6 +143,28 @@ pub trait Device: Sized {
         let _ = (texture, data);
         Err(RhiError::Unsupported {
             operation: "texture upload".to_owned(),
+            backend: self.kind().name(),
+        })
+    }
+
+    /// Sets how a texture is filtered when sampled.
+    ///
+    /// The default implementation refuses, for the same reason
+    /// [`Device::upload_texture`] does: a backend that cannot sample cannot
+    /// filter, and quietly accepting the call would leave a caller believing
+    /// its pixel art is sharp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::Unsupported`] when the backend cannot sample.
+    fn set_texture_filter(
+        &mut self,
+        texture: &mut Self::Texture,
+        filter: TextureFilter,
+    ) -> Result<(), RhiError> {
+        let _ = (texture, filter);
+        Err(RhiError::Unsupported {
+            operation: "texture filtering".to_owned(),
             backend: self.kind().name(),
         })
     }

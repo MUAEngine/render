@@ -56,7 +56,7 @@ pub use image::write_ppm;
 use mua_math::{Mat4, Vec3};
 use mua_rhi::{
     BackendKind, Buffer, BufferDesc, BufferUsage, Capabilities, ClearValue, Device, DrawCall,
-    RhiError, Texture, TextureDesc, TextureFormat, TextureUsage,
+    RhiError, Texture, TextureDesc, TextureFilter, TextureFormat, TextureUsage,
 };
 
 /// A buffer held in host memory.
@@ -102,6 +102,8 @@ pub struct CpuTexture {
     usage: TextureUsage,
     /// Colour texels, or depth reinterpreted as `f32` through `to_ne_bytes`.
     data: Vec<u8>,
+    /// How it is filtered when sampled.
+    pub(crate) filter: TextureFilter,
 }
 
 impl CpuTexture {
@@ -279,6 +281,7 @@ impl Device for CpuDevice {
             label: desc.label.to_owned(),
             width: desc.width,
             height: desc.height,
+            filter: TextureFilter::default(),
             format: desc.format,
             usage: desc.usage,
             data: vec![0; bytes],
@@ -378,6 +381,15 @@ impl Device for CpuDevice {
         // cannot sample the surface it is writing to — the one case that would
         // read half-written pixels.
         raster::draw(self, target, depth, call, transform, Some(texture))
+    }
+
+    fn set_texture_filter(
+        &mut self,
+        texture: &mut Self::Texture,
+        filter: TextureFilter,
+    ) -> Result<(), RhiError> {
+        texture.filter = filter;
+        Ok(())
     }
 
     fn upload_texture(&mut self, texture: &mut Self::Texture, data: &[u8]) -> Result<(), RhiError> {

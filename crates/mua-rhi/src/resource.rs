@@ -147,6 +147,22 @@ pub struct TextureDesc<'a> {
     pub usage: TextureUsage,
 }
 
+/// How a texture is filtered when it is sampled.
+///
+/// Per texture rather than per draw: GL stores it on the texture object, and a
+/// per-draw sampler would mean carrying state no backend wants to change that
+/// often. Vulkan's separate sampler objects are a superset of this and will
+/// keep working when that backend grows a sampler path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureFilter {
+    /// Smooth. The default, and what a photograph or a normal map wants.
+    #[default]
+    Linear,
+    /// Blocky. **Pixel art is unreadable without this** — a 16×16 sprite
+    /// filtered linearly is a blur, and no amount of art direction fixes it.
+    Nearest,
+}
+
 /// A backend's buffer.
 pub trait Buffer {
     /// Size in bytes.

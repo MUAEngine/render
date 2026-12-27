@@ -936,3 +936,51 @@ fn the_backend_says_it_can_sample() {
     // untextured on purpose rather than discovering a black model.
     assert!(CpuDevice::new().capabilities().texture_sampling);
 }
+
+#[test]
+fn nearest_filtering_keeps_pixel_art_sharp() {
+    // A 16x16 sprite filtered linearly is a blur, and no amount of art
+    // direction fixes it. Nearest must produce *exactly* the texture's colours
+    // and no blend of them.
+    let mut d = CpuDevice::new().with_ambient(1.0);
+    let (mut color, mut depth) = targets(&mut d);
+    d.clear(&mut color, ClearValue::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+    d.clear(&mut depth, ClearValue::FAR).unwrap();
+
+    #[rustfmt::skip]
+    let pixels: Vec<u8> = vec![
+        10, 20, 30, 255,   200, 210, 220, 255,
+        200, 210, 220, 255,  10, 20, 30, 255,
+    ];
+    let mut texture = sampled_texture(&mut d, 2, 2, &pixels);
+    d.set_texture_filter(&mut texture, mua_rhi::TextureFilter::Nearest).expect("filter");
+
+    let (vertices, indices) = textured_quad();
+    d.draw_indexed_textured(
+        &mut color,
+        Some(&mut depth),
+        &DrawCall {
+            vertices: &vertices,
+            indices: &indices,
+            viewport: Viewport::full(W, H),
+            cull: CullMode::None,
+        },
+        &Mat4::IDENTITY,
+        &texture,
+    )
+    .expect("draw");
+
+    let drawn: std::collections::BTreeSet<[u8; 3]> = (0..W * H)
+        .map(|i| {
+            let o = i as usize * 4;
+            let d = color.data();
+            [d[o], d[o + 1], d[o + 2]]
+        })
+        .collect();
+    assert_eq!(
+        drawn.len(),
+        2,
+        "nearest filtering must give exactly the texture's two colours, got {drawn:?}"
+    );
+    assert!(drawn.contains(&[10, 20, 30]) && drawn.contains(&[200, 210, 220]));
+}

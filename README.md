@@ -171,8 +171,22 @@ unsigned index reads out of bounds or lands on the wrong side; and refusing to
 sample a depth texture, since reinterpreted float bits make a plausible-looking
 image, which is worse than an error.
 
-**GL and Vulkan do not sample yet** and advertise that. The sampler path for
-both is the next piece of work in this repository.
+**GL samples too, and is checked against the oracle doing it** — mean
+difference under 16/255 on a stretched checkerboard, with the centroids within
+two pixels. A flipped V coordinate looks exactly like that centroid test
+failing, which is the point of measuring placement separately from colour.
+
+`TextureFilter` is per texture: `Linear` by default, `Nearest` for pixel art,
+honoured by both backends. A test asserts nearest produces **exactly** the
+texture's two colours — a backend that quietly ignores the request gives a
+blurred sprite, and no amount of art direction fixes that.
+
+Two upload details that are silent corruption rather than errors when missed:
+`UNPACK_ALIGNMENT` is set to 1, or any texture whose row length is not a
+multiple of four reads padding that is not there; and the sampler uniform is the
+texture *unit*, not the texture name — getting that wrong gives a black model.
+
+**Vulkan does not sample yet** and advertises that.
 
 ### The frame graph drives the RHI
 
