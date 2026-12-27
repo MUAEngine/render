@@ -22,7 +22,7 @@
 //! 8. Shade and write colour.
 
 use crate::{to_u8, CpuDevice, CpuTexture};
-use mua_math::{Mat4, Vec3};
+use mua_math::{Mat4, Vec2, Vec3};
 use mua_rhi::{CullMode, DrawCall, RhiError, TextureUsage};
 
 /// A vertex after transformation, ready to rasterize.
@@ -34,6 +34,8 @@ struct Raster {
     inv_w: f32,
     /// World-space normal.
     normal: Vec3,
+    /// Texture coordinate.
+    uv: Vec2,
     /// Vertex colour.
     color: [u8; 4],
 }
@@ -143,6 +145,7 @@ fn transform_vertices(
                 ),
                 inv_w,
                 normal: v.normal,
+                uv: v.uv,
                 color: v.color,
             })
         })
@@ -151,9 +154,70 @@ fn transform_vertices(
 
 /// Shading inputs shared by every pixel of a draw.
 #[derive(Clone, Copy)]
-struct Shading {
+struct Shading<'a> {
     light: Vec3,
     ambient: f32,
+    /// The texture to modulate by, if the draw bound one.
+    texture: Option<&'a CpuTexture>,
+}
+
+/// Samples an `Rgba8Unorm` texture, bilinearly, wrapping at the edges.
+///
+/// Bilinear rather than nearest because this backend is the **oracle**: GL and
+/// Vulkan default to linear filtering, and an oracle that disagrees with every
+/// real backend by construction cannot tell a filtering difference from a bug.
+///
+/// Wrapping, rather than clamping, because that is the glTF default sampler
+/// mode and what a tiling texture needs. The engine has no sampler state yet —
+/// when it does, this reads it instead of assuming.
+fn sample(texture: &CpuTexture, uv: Vec2) -> [f32; 4] {
+    let width = i64::from(texture.width);
+    let height = i64::from(texture.height);
+    if width <= 0 || height <= 0 || texture.data.len() < (width * height * 4) as usize {
+        // A texture with no pixels modulates by white, which draws the
+        // geometry untextured rather than black.
+        return [1.0; 4];
+    }
+
+    // Half-texel offset: texel centres, not corners. Without it the whole
+    // image is shifted half a texel, which is invisible on a photograph and
+    // obvious on a checkerboard.
+    let x = uv.x * width as f32 - 0.5;
+    let y = uv.y * height as f32 - 0.5;
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let fx = x - x0;
+    let fy = y - y0;
+
+    // `rem_euclid` so a negative coordinate wraps to the far side rather than
+    // to a negative index.
+    let wrap = |v: f32, n: i64| -> usize {
+        let i = v as i64;
+        (i.rem_euclid(n)) as usize
+    };
+    let xs = [wrap(x0, width), wrap(x0 + 1.0, width)];
+    let ys = [wrap(y0, height), wrap(y0 + 1.0, height)];
+
+    let texel = |tx: usize, ty: usize| -> [f32; 4] {
+        let at = (ty * width as usize + tx) * 4;
+        let d = &texture.data;
+        [
+            f32::from(d[at]) / 255.0,
+            f32::from(d[at + 1]) / 255.0,
+            f32::from(d[at + 2]) / 255.0,
+            f32::from(d[at + 3]) / 255.0,
+        ]
+    };
+    let (c00, c10, c01, c11) =
+        (texel(xs[0], ys[0]), texel(xs[1], ys[0]), texel(xs[0], ys[1]), texel(xs[1], ys[1]));
+
+    let mut out = [0.0_f32; 4];
+    for (c, slot) in out.iter_mut().enumerate() {
+        let top = c00[c] + (c10[c] - c00[c]) * fx;
+        let bottom = c01[c] + (c11[c] - c01[c]) * fx;
+        *slot = top + (bottom - top) * fy;
+    }
+    out
 }
 
 /// Rasterizes one triangle. Returns `true` if it covered at least one pixel.
@@ -165,7 +229,7 @@ fn raster_triangle(
     target: &mut CpuTexture,
     depth: &mut Option<&mut CpuTexture>,
     bounds: (u32, u32, u32, u32),
-    shading: Shading,
+    shading: Shading<'_>,
 ) -> bool {
     let area = edge(v0.screen, v1.screen, v2.screen);
     if area.abs() < 1.0e-9 {
@@ -246,10 +310,21 @@ fn raster_triangle(
                     / 255.0
             };
 
-            target.data[o] = to_u8(channel(0) * shade);
-            target.data[o + 1] = to_u8(channel(1) * shade);
-            target.data[o + 2] = to_u8(channel(2) * shade);
-            target.data[o + 3] = to_u8(channel(3));
+            // The texture modulates the vertex colour rather than replacing
+            // it, which is what glTF's base-colour factor and base-colour
+            // texture mean together.
+            let texel = shading.texture.map_or([1.0; 4], |texture| {
+                let uv = Vec2::new(
+                    v0.uv.x * pw0 + v1.uv.x * pw1 + v2.uv.x * pw2,
+                    v0.uv.y * pw0 + v1.uv.y * pw1 + v2.uv.y * pw2,
+                );
+                sample(texture, uv)
+            });
+
+            target.data[o] = to_u8(channel(0) * texel[0] * shade);
+            target.data[o + 1] = to_u8(channel(1) * texel[1] * shade);
+            target.data[o + 2] = to_u8(channel(2) * texel[2] * shade);
+            target.data[o + 3] = to_u8(channel(3) * texel[3]);
             covered_any = true;
         }
     }
@@ -263,6 +338,7 @@ pub(crate) fn draw(
     mut depth: Option<&mut CpuTexture>,
     call: &DrawCall<'_>,
     transform: &Mat4,
+    texture: Option<&CpuTexture>,
 ) -> Result<(), RhiError> {
     validate(target, depth.as_deref(), call)?;
 
@@ -278,7 +354,7 @@ pub(crate) fn draw(
     let w = f32::from(u16::try_from(vp.width).unwrap_or(u16::MAX));
     let h = f32::from(u16::try_from(vp.height).unwrap_or(u16::MAX));
     let transformed = transform_vertices(call, transform, vp, w, h);
-    let shading = Shading { light: device.light_direction, ambient: device.ambient };
+    let shading = Shading { light: device.light_direction, ambient: device.ambient, texture };
     let bounds = (x_min, y_min, x_max, y_max);
 
     for tri in call.indices.chunks_exact(3) {

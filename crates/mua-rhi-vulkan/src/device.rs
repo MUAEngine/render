@@ -561,6 +561,10 @@ impl VulkanDevice {
             // Readback needs a transfer path, which every device has, but the
             // RHI's readback is not implemented here yet.
             texture_readback: false,
+            // No sampler path yet in this backend. Advertised rather than
+            // silently drawing untextured, so a caller can draw flat and say
+            // why instead of showing a black model.
+            texture_sampling: false,
             max_texture_size: self.limits.max_image_dimension2_d,
         }
     }

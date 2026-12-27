@@ -640,3 +640,299 @@ fn mismatched_depth_and_color_targets_are_rejected() {
         .unwrap_err();
     assert!(e.to_string().contains("must match"), "{e}");
 }
+
+// ---------------------------------------------------------------------------
+// Texture sampling
+// ---------------------------------------------------------------------------
+
+/// A full-screen quad in NDC, with UVs covering the whole texture.
+fn textured_quad() -> ([Vertex; 4], [u32; 6]) {
+    let n = Vec3::Z;
+    let white = [255, 255, 255, 255];
+    (
+        [
+            Vertex {
+                position: Vec3::new(-1.0, 1.0, 0.0),
+                normal: n,
+                uv: Vec2::new(0.0, 0.0),
+                color: white,
+            },
+            Vertex {
+                position: Vec3::new(1.0, 1.0, 0.0),
+                normal: n,
+                uv: Vec2::new(1.0, 0.0),
+                color: white,
+            },
+            Vertex {
+                position: Vec3::new(1.0, -1.0, 0.0),
+                normal: n,
+                uv: Vec2::new(1.0, 1.0),
+                color: white,
+            },
+            Vertex {
+                position: Vec3::new(-1.0, -1.0, 0.0),
+                normal: n,
+                uv: Vec2::new(0.0, 1.0),
+                color: white,
+            },
+        ],
+        [0, 1, 2, 0, 2, 3],
+    )
+}
+
+fn sampled_texture(d: &mut CpuDevice, width: u32, height: u32, pixels: &[u8]) -> CpuTexture {
+    let mut texture = d
+        .create_texture(&TextureDesc {
+            label: "sampled",
+            width,
+            height,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage::COPY_DST,
+        })
+        .expect("create");
+    d.upload_texture(&mut texture, pixels).expect("upload");
+    texture
+}
+
+#[test]
+fn a_sampled_texture_appears_in_the_output() {
+    // Ambient 1.0 so the output is the texture exactly, which is what makes
+    // the per-pixel checks below mean something.
+    let mut d = CpuDevice::new().with_ambient(1.0);
+    let (mut color, mut depth) = targets(&mut d);
+    d.clear(&mut color, ClearValue::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+    d.clear(&mut depth, ClearValue::FAR).unwrap();
+
+    // A 2x2: red, green / blue, white.
+    #[rustfmt::skip]
+    let pixels: Vec<u8> = vec![
+        255, 0, 0, 255,   0, 255, 0, 255,
+        0, 0, 255, 255,   255, 255, 255, 255,
+    ];
+    let texture = sampled_texture(&mut d, 2, 2, &pixels);
+
+    let (vertices, indices) = textured_quad();
+    d.draw_indexed_textured(
+        &mut color,
+        Some(&mut depth),
+        &DrawCall {
+            vertices: &vertices,
+            indices: &indices,
+            viewport: Viewport::full(W, H),
+            cull: CullMode::None,
+        },
+        &Mat4::IDENTITY,
+        &texture,
+    )
+    .expect("draw");
+
+    let at = |x: u32, y: u32| {
+        let i = (y as usize * W as usize + x as usize) * 4;
+        let d = color.data();
+        [d[i], d[i + 1], d[i + 2], d[i + 3]]
+    };
+    // Sampled at the quadrant *centres*. With a 2x2 texture and wrapping
+    // bilinear filtering, every other point on the quad is a blend of several
+    // texels — the pure colours live at the texel centres, which is where
+    // u = 0.25 and u = 0.75 land.
+    let top_left = at(W / 4, H / 4);
+    let top_right = at(3 * W / 4, H / 4);
+    let bottom_left = at(W / 4, 3 * H / 4);
+    assert!(top_left[0] > 200 && top_left[1] < 60, "top left should be red: {top_left:?}");
+    assert!(top_right[1] > 200 && top_right[0] < 60, "top right should be green: {top_right:?}");
+    assert!(
+        bottom_left[2] > 200 && bottom_left[0] < 60,
+        "bottom left should be blue: {bottom_left:?}"
+    );
+}
+
+#[test]
+fn sampling_is_bilinear_not_nearest() {
+    // This backend is the oracle, and GL and Vulkan filter linearly by default.
+    // An oracle that disagrees with every real backend by construction cannot
+    // tell a filtering difference from a bug.
+    //
+    // Two texels, black and white: nearest gives exactly two colours across the
+    // quad, bilinear gives a ramp.
+    let mut d = CpuDevice::new().with_ambient(1.0);
+    let (mut color, mut depth) = targets(&mut d);
+    d.clear(&mut color, ClearValue::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+    d.clear(&mut depth, ClearValue::FAR).unwrap();
+
+    let pixels: Vec<u8> = vec![0, 0, 0, 255, 255, 255, 255, 255];
+    let texture = sampled_texture(&mut d, 2, 1, &pixels);
+
+    let (vertices, indices) = textured_quad();
+    d.draw_indexed_textured(
+        &mut color,
+        Some(&mut depth),
+        &DrawCall {
+            vertices: &vertices,
+            indices: &indices,
+            viewport: Viewport::full(W, H),
+            cull: CullMode::None,
+        },
+        &Mat4::IDENTITY,
+        &texture,
+    )
+    .expect("draw");
+
+    let row: Vec<u8> =
+        (0..W).map(|x| color.data()[((H / 2) as usize * W as usize + x as usize) * 4]).collect();
+    let distinct: std::collections::BTreeSet<u8> = row.iter().copied().collect();
+    assert!(distinct.len() > 8, "a ramp, not two steps: {} distinct values", distinct.len());
+    // The texel centres, at a quarter and three quarters across. Between them
+    // the ramp is monotonic; outside them it wraps back towards the other
+    // texel, which is what wrapping means.
+    assert!(row[(W / 4) as usize] < 60, "the dark texel's centre: {}", row[(W / 4) as usize]);
+    assert!(
+        row[(3 * W / 4) as usize] > 195,
+        "the light texel's centre: {}",
+        row[(3 * W / 4) as usize]
+    );
+    let ramp = &row[(W / 4) as usize..=(3 * W / 4) as usize];
+    assert!(ramp.windows(2).all(|w| w[1] >= w[0]), "the ramp should not go backwards");
+}
+
+#[test]
+fn uvs_outside_the_unit_range_wrap() {
+    // glTF's default sampler repeats, and a tiling texture needs it. Clamping
+    // instead would smear the edge texel across the surface.
+    let mut d = CpuDevice::new().with_ambient(1.0);
+    let (mut color, mut depth) = targets(&mut d);
+    d.clear(&mut color, ClearValue::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+    d.clear(&mut depth, ClearValue::FAR).unwrap();
+
+    #[rustfmt::skip]
+    let pixels: Vec<u8> = vec![
+        255, 0, 0, 255,   0, 255, 0, 255,
+        0, 255, 0, 255,   255, 0, 0, 255,
+    ];
+    let texture = sampled_texture(&mut d, 2, 2, &pixels);
+
+    let (mut vertices, indices) = textured_quad();
+    // Four tiles across, and negative on one axis — which is where a cast to
+    // an unsigned index instead of a Euclidean remainder reads out of bounds
+    // or wraps to the wrong side.
+    for v in &mut vertices {
+        v.uv = Vec2::new(v.uv.x * 4.0 - 2.0, v.uv.y * 4.0 - 2.0);
+    }
+    d.draw_indexed_textured(
+        &mut color,
+        Some(&mut depth),
+        &DrawCall {
+            vertices: &vertices,
+            indices: &indices,
+            viewport: Viewport::full(W, H),
+            cull: CullMode::None,
+        },
+        &Mat4::IDENTITY,
+        &texture,
+    )
+    .expect("draw");
+
+    // Four tiles across means the dominant channel should swing back and forth
+    // several times. Counting *pure* colours would count almost nothing, since
+    // bilinear filtering blends everywhere except the texel centres — so this
+    // counts which channel leads, and how often that changes.
+    // Row 36, not the middle: the UVs span -2..2 over 64 pixels, so v at the
+    // middle row is exactly a texel *boundary* and every pixel there is a blend
+    // of both rows. Row 36 is a texel centre, where the colours are pure.
+    let row: Vec<[u8; 4]> = (0..W)
+        .map(|x| {
+            let i = (36_usize * W as usize + x as usize) * 4;
+            let d = color.data();
+            [d[i], d[i + 1], d[i + 2], d[i + 3]]
+        })
+        .collect();
+    let leading: Vec<bool> = row.iter().map(|p| p[0] > p[1]).collect();
+    let swings = leading.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(swings >= 6, "the texture should tile several times: {swings} swings");
+    assert!(row.iter().any(|p| p[0] > 200), "red should reach full somewhere");
+    assert!(row.iter().any(|p| p[1] > 200), "green should reach full somewhere");
+}
+
+#[test]
+fn an_untextured_draw_still_works_on_a_backend_that_can_sample() {
+    // Passing no texture must not change anything about the untextured path.
+    let mut d = CpuDevice::new().with_ambient(1.0);
+    let (mut color, mut depth) = targets(&mut d);
+    d.clear(&mut color, ClearValue::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+    d.clear(&mut depth, ClearValue::FAR).unwrap();
+
+    let (mut vertices, indices) = textured_quad();
+    for v in &mut vertices {
+        v.color = [10, 200, 30, 255];
+    }
+    d.draw_indexed(
+        &mut color,
+        Some(&mut depth),
+        &DrawCall {
+            vertices: &vertices,
+            indices: &indices,
+            viewport: Viewport::full(W, H),
+            cull: CullMode::None,
+        },
+        &Mat4::IDENTITY,
+    )
+    .expect("draw");
+
+    let i = ((H / 2) as usize * W as usize + (W / 2) as usize) * 4;
+    assert_eq!(&color.data()[i..i + 3], &[10, 200, 30]);
+}
+
+#[test]
+fn uploading_the_wrong_number_of_bytes_is_refused() {
+    let mut d = CpuDevice::new();
+    let mut texture = d
+        .create_texture(&TextureDesc {
+            label: "sampled",
+            width: 2,
+            height: 2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage::COPY_DST,
+        })
+        .expect("create");
+    assert!(d.upload_texture(&mut texture, &[0; 15]).is_err(), "too few");
+    assert!(d.upload_texture(&mut texture, &[0; 17]).is_err(), "too many");
+    assert!(d.upload_texture(&mut texture, &[0; 16]).is_ok());
+}
+
+#[test]
+fn sampling_a_depth_texture_is_refused() {
+    // Reading depth as colour would produce a plausible-looking image from
+    // reinterpreted float bits, which is worse than an error.
+    let mut d = CpuDevice::new();
+    let (mut color, mut depth_target) = targets(&mut d);
+    let depth_as_source = d
+        .create_texture(&TextureDesc {
+            label: "depth-source",
+            width: 2,
+            height: 2,
+            format: TextureFormat::Depth32Float,
+            usage: TextureUsage::COPY_DST,
+        })
+        .expect("create");
+
+    let (vertices, indices) = textured_quad();
+    let result = d.draw_indexed_textured(
+        &mut color,
+        Some(&mut depth_target),
+        &DrawCall {
+            vertices: &vertices,
+            indices: &indices,
+            viewport: Viewport::full(W, H),
+            cull: CullMode::None,
+        },
+        &Mat4::IDENTITY,
+        &depth_as_source,
+    );
+    assert!(result.is_err(), "a depth texture is not a colour source");
+}
+
+#[test]
+fn the_backend_says_it_can_sample() {
+    // And the null backend says it cannot, which is what lets a caller draw
+    // untextured on purpose rather than discovering a black model.
+    assert!(CpuDevice::new().capabilities().texture_sampling);
+}

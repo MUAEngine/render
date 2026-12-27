@@ -242,6 +242,7 @@ impl Device for CpuDevice {
             compute: false,
             indirect_draw: false,
             texture_readback: true,
+            texture_sampling: true,
             max_texture_size: 16384,
         }
     }
@@ -353,7 +354,51 @@ impl Device for CpuDevice {
         transform: &Mat4,
     ) -> Result<(), RhiError> {
         self.draw_calls += 1;
-        raster::draw(self, target, depth, call, transform)
+        raster::draw(self, target, depth, call, transform, None)
+    }
+
+    fn draw_indexed_textured(
+        &mut self,
+        target: &mut Self::Texture,
+        depth: Option<&mut Self::Texture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: &Self::Texture,
+    ) -> Result<(), RhiError> {
+        if texture.format != TextureFormat::Rgba8Unorm {
+            return Err(RhiError::InvalidTarget {
+                reason: format!(
+                    "texture '{}' is {:?}; sampling needs Rgba8Unorm",
+                    texture.label, texture.format
+                ),
+            });
+        }
+        self.draw_calls += 1;
+        // Borrowed immutably while the target is borrowed mutably, so a draw
+        // cannot sample the surface it is writing to — the one case that would
+        // read half-written pixels.
+        raster::draw(self, target, depth, call, transform, Some(texture))
+    }
+
+    fn upload_texture(&mut self, texture: &mut Self::Texture, data: &[u8]) -> Result<(), RhiError> {
+        let expected = texture.width as usize * texture.height as usize * 4;
+        if texture.format != TextureFormat::Rgba8Unorm {
+            return Err(RhiError::InvalidTarget {
+                reason: format!(
+                    "texture '{}' is {:?}; upload needs Rgba8Unorm",
+                    texture.label, texture.format
+                ),
+            });
+        }
+        if data.len() != expected {
+            return Err(RhiError::OutOfBounds {
+                what: format!("upload to '{}'", texture.label),
+                index: data.len(),
+                limit: expected,
+            });
+        }
+        texture.data.copy_from_slice(data);
+        Ok(())
     }
 
     fn finish_blocking(&mut self) -> Result<(), RhiError> {

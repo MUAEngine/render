@@ -124,6 +124,50 @@ pub trait Device: Sized {
         transform: &Mat4,
     ) -> Result<(), RhiError>;
 
+    /// Uploads pixels into a texture so a draw call can sample it.
+    ///
+    /// `data` is tightly packed, row-major from the top-left, in the texture's
+    /// own format.
+    ///
+    /// The default implementation refuses. A backend without a sampler path
+    /// says so here and in [`Capabilities::texture_sampling`], rather than
+    /// accepting the upload and quietly drawing untextured — which looks like a
+    /// broken texture rather than a missing feature.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::Unsupported`] when the backend cannot sample
+    /// textures, or [`RhiError::OutOfBounds`] when `data` is the wrong size.
+    fn upload_texture(&mut self, texture: &mut Self::Texture, data: &[u8]) -> Result<(), RhiError> {
+        let _ = (texture, data);
+        Err(RhiError::Unsupported {
+            operation: "texture upload".to_owned(),
+            backend: self.kind().name(),
+        })
+    }
+
+    /// Draws indexed triangles, modulating by a sampled texture.
+    ///
+    /// The default implementation **ignores the texture and draws untextured**,
+    /// which is the right fallback: the geometry is still the geometry, and a
+    /// caller who wanted to know can ask
+    /// [`Capabilities::texture_sampling`] first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Device::draw_indexed`].
+    fn draw_indexed_textured(
+        &mut self,
+        target: &mut Self::Texture,
+        depth: Option<&mut Self::Texture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: &Self::Texture,
+    ) -> Result<(), RhiError> {
+        let _ = texture;
+        self.draw_indexed(target, depth, call, transform)
+    }
+
     /// Blocks until all submitted work has completed.
     ///
     /// Named for what it does: this stalls, and shows up in a profiler trace as

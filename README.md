@@ -151,6 +151,29 @@ those are the ones that genuinely overlap with rendering — and falls back to a
 single family, because integrated GPUs commonly expose exactly one and code
 that assumes otherwise deadlocks there.
 
+### Texture sampling, on the oracle first
+
+`Device::upload_texture` and `Device::draw_indexed_textured` are additive, with
+default implementations: the upload refuses, and the textured draw **ignores the
+texture and draws untextured**. A backend without a sampler path says so in
+`Capabilities::texture_sampling` rather than accepting the upload and quietly
+drawing black, which looks like a broken texture instead of a missing feature.
+
+The CPU rasterizer implements both. It samples **bilinearly, wrapping** —
+deliberately, because it is the oracle: GL and Vulkan filter linearly by default
+and glTF's default sampler repeats, so an oracle that disagreed with every real
+backend by construction could not tell a filtering difference from a bug.
+
+Three details that each have a test: the half-texel offset, without which the
+whole image shifts by half a texel — invisible on a photograph, obvious on a
+checkerboard; wrapping through `rem_euclid`, because a negative UV cast to an
+unsigned index reads out of bounds or lands on the wrong side; and refusing to
+sample a depth texture, since reinterpreted float bits make a plausible-looking
+image, which is worse than an error.
+
+**GL and Vulkan do not sample yet** and advertise that. The sampler path for
+both is the next piece of work in this repository.
+
 ### The frame graph drives the RHI
 
 `mua-render` is the layer that was missing: the frame graph decided what runs

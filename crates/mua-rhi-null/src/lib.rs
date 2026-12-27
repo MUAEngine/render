@@ -143,6 +143,7 @@ impl Device for NullDevice {
             indirect_draw: true,
             // The one honest "no": there are no pixels to read back.
             texture_readback: false,
+            texture_sampling: false,
             max_texture_size: 16384,
         }
     }

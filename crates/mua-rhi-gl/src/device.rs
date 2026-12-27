@@ -536,6 +536,10 @@ impl Device for GlDevice {
             compute: true, // 4.3 has compute shaders
             indirect_draw: true,
             texture_readback: true,
+            // No sampler path yet in this backend. Advertised rather than
+            // silently drawing untextured, so a caller can draw flat and say
+            // why instead of showing a black model.
+            texture_sampling: false,
             max_texture_size: self.max_texture_size,
         }
     }

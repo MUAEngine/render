@@ -66,6 +66,12 @@ pub struct Capabilities {
     pub indirect_draw: bool,
     /// Textures can be read back to host memory.
     pub texture_readback: bool,
+    /// A texture can be sampled by a draw call.
+    ///
+    /// False on a backend that has not grown a sampler path yet, which is not
+    /// the same as a backend that cannot: a caller checks this and draws
+    /// untextured rather than drawing nothing.
+    pub texture_sampling: bool,
     /// Largest supported texture dimension.
     pub max_texture_size: u32,
 }
@@ -81,6 +87,7 @@ impl Capabilities {
             compute: false,
             indirect_draw: false,
             texture_readback: false,
+            texture_sampling: false,
             max_texture_size: 2048,
         }
     }
