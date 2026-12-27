@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "2"
-members  = ["crates/mua-rhi", "crates/mua-rhi-null", "crates/mua-rhi-cpu", "crates/mua-rhi-gl"]
+members  = ["crates/mua-rhi", "crates/mua-rhi-null", "crates/mua-rhi-cpu", "crates/mua-rhi-gl", "crates/mua-rhi-vulkan"]
 
 [workspace.package]
 version      = "2027.1.0"

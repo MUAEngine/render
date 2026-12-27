@@ -97,7 +97,34 @@ GL is also **honestly ceiling-limited** — `capabilities()` reports no
 multi-threaded recording and no bindless, because GL has one implicit context
 and no descriptor model. It does not pretend otherwise.
 
-**Not yet written:** the Vulkan, Metal and D3D12 backends, and the frame graph.
+### Vulkan: device layer only
+
+`mua-rhi-vulkan` implements instance creation, physical-device selection
+(discrete preferred), queue-family discovery, logical-device creation, and
+**capability reporting derived from the device's real limits** — not a
+hardcoded table.
+
+It does **not** yet implement `Device`: no swapchain, no render pass, no
+pipeline, no command recording. Said plainly rather than hidden behind a
+half-working `Device` impl, because a backend that compiles and renders
+nothing wastes a day before you find out.
+
+What it is good for today is `VulkanDevice::probe()`, which answers "is Vulkan
+usable here, and what does it support?" — exactly what runtime backend
+selection needs to rank candidates.
+
+```
+vulkan 1.4.325 — NVIDIA GeForce RTX 3060 (discrete, 12288 MB device-local)
+vulkan: llvmpipe (LLVM 20.1.2, 256 bits) (cpu, API 1.4.318)
+```
+
+Queue selection prefers *dedicated* compute and transfer families, because
+those are the ones that genuinely overlap with rendering — and falls back to a
+single family, because integrated GPUs commonly expose exactly one and code
+that assumes otherwise deadlocks there.
+
+**Not yet written:** Vulkan rendering, the Metal and D3D12 backends, and the
+frame graph's RHI integration.
 
 Sequencing is deliberate, to control risk R3. GL comes first as the
 compatibility and bring-up backend
