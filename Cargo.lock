@@ -328,6 +328,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mua-sprite"
+version = "2027.1.0"
+dependencies = [
+ "mua-math",
+ "mua-rhi",
+]
+
+[[package]]
 name = "naga"
 version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

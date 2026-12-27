@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-sprite"
+description  = "MUA Engine — sprite batching, bitmap text and frame animation"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-math.workspace = true
+mua-rhi = { path = "../mua-rhi" }
+
+[lints]
+workspace = true

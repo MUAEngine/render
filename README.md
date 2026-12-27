@@ -188,6 +188,54 @@ texture *unit*, not the texture name — getting that wrong gives a black model.
 
 **Vulkan does not sample yet** and advertises that.
 
+## `mua-sprite`: the 2D half
+
+A crosshair, an ammo count, a frame-time readout and a pixel-art platformer are
+the same problem — **a lot of textured quads, in one draw call, in pixel
+coordinates.**
+
+It produces `Vertex` arrays, not GPU calls, so it links no graphics API and is
+tested without one (invariant I2).
+
+| Piece | What it does |
+|-------|--------------|
+| `Camera2d` | `(0,0)` top-left, one unit per pixel. **The Y flip lives in this one matrix**, because a flip applied twice is invisible until something is off-centre |
+| `SpriteBatch` | Quads, sprites, rectangles, borders and text into one vertex buffer |
+| `Atlas` | Named or grid regions in pixels, converted to UVs once, against the one place that knows the texture size |
+| `Font` | A 5×7 built-in font covering ASCII 32–126, or somebody else's grid sheet |
+| `Clip` / `Animator` | Frame animation: loop, once, ping-pong |
+
+### The font is built in, and deliberately not good typography
+
+Every HUD needs text, and a real text stack is a rasterizer, a shaper, kerning
+tables and a glyph atlas — which
+[`mua-gui`](https://github.com/MUAEngine/gui) explicitly declines to own. A
+5×7 bitmap font is none of those and covers a score counter, an ammo count and
+a debug overlay, which is what the engine needs today. When real text matters,
+a sheet baked by a real rasterizer drops into the same `Font` API.
+
+`Font::build_texture` renders the glyphs as white on **transparent black** —
+transparent *white* haloes under linear filtering, while `[0,0,0,0]` blends
+correctly under both.
+
+### Details with tests, because each reads as a different bug
+
+- **Quads index their own vertices.** The classic batching bug draws every quad
+  on top of the first, which looks like nothing was added.
+- **Winding is counter-clockwise *after* the camera flip**, or a 2D batch
+  vanishes under back-face culling.
+- **Depth 0 is inside the clip range**, or every sprite is culled — which also
+  looks like an empty batch.
+- **A space advances the pen without emitting a quad**, or `A B` renders as
+  `AB`.
+- **`measure` returns the widest line**, not the sum; the obvious version sends
+  right-aligned HUDs off the screen.
+- **A sprite index past the end of the atlas is dropped**, because an animation
+  that outruns its sheet should lose a frame rather than the process.
+- **Ping-pong does not repeat the end frames**, which would read as a hitch.
+- **A non-finite `dt` does not freeze an animator** — one `NaN` would otherwise
+  poison `elapsed` permanently.
+
 ### The frame graph drives the RHI
 
 `mua-render` is the layer that was missing: the frame graph decided what runs
