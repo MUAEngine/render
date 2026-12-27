@@ -17,6 +17,9 @@ pub struct EglContext {
     egl: khronos_egl::DynamicInstance<khronos_egl::EGL1_4>,
     display: khronos_egl::Display,
     context: khronos_egl::Context,
+    config: khronos_egl::Config,
+    /// Present only when rendering to a window rather than headless.
+    surface: Option<khronos_egl::Surface>,
 }
 
 impl std::fmt::Debug for EglContext {
@@ -114,7 +117,65 @@ impl EglContext {
         egl.make_current(display, None, None, Some(context))
             .map_err(|e| err(format!("eglMakeCurrent failed: {e}")))?;
 
-        Ok(Self { egl, display, context })
+        Ok(Self { egl, display, context, config, surface: None })
+    }
+
+    /// Creates a context that presents into a native window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::NoBackendAvailable`] when EGL or a suitable context
+    /// is unavailable, or [`RhiError::DeviceLost`] when the window surface
+    /// cannot be created — which usually means the window's visual does not
+    /// match the chosen EGL config.
+    #[cfg(feature = "window")]
+    pub fn with_window(handle: mua_platform::RawHandle) -> Result<Self, RhiError> {
+        let mut ctx = Self::new()?;
+        let (_, window) = handle.x11().ok_or_else(|| RhiError::Unsupported {
+            operation: "window presentation on this platform".to_owned(),
+            backend: "gl",
+        })?;
+
+        // SAFETY: `window` is a live X11 window id owned by the caller's
+        // `Window`, which must outlive this context. The caller holds both.
+        let surface = unsafe {
+            ctx.egl.create_window_surface(
+                ctx.display,
+                ctx.config,
+                window as khronos_egl::NativeWindowType,
+                None,
+            )
+        }
+        .map_err(|e| {
+            err(format!(
+                "eglCreateWindowSurface failed: {e}. The window's visual may not match \
+                 the EGL config (RGBA8 + 24-bit depth)."
+            ))
+        })?;
+
+        ctx.egl
+            .make_current(ctx.display, Some(surface), Some(surface), Some(ctx.context))
+            .map_err(|e| err(format!("eglMakeCurrent on the window surface failed: {e}")))?;
+        ctx.surface = Some(surface);
+        Ok(ctx)
+    }
+
+    /// Presents the back buffer. No-op when headless.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::DeviceLost`] if the swap fails.
+    pub fn swap_buffers(&self) -> Result<(), RhiError> {
+        let Some(surface) = self.surface else { return Ok(()) };
+        self.egl
+            .swap_buffers(self.display, surface)
+            .map_err(|e| err(format!("eglSwapBuffers failed: {e}")))
+    }
+
+    /// `true` when this context presents to a window.
+    #[must_use]
+    pub const fn has_surface(&self) -> bool {
+        self.surface.is_some()
     }
 
     /// Loads GL function pointers through EGL.
@@ -142,7 +203,7 @@ impl EglContext {
     /// Returns [`RhiError::DeviceLost`] if the context cannot be bound.
     pub fn make_current(&self) -> Result<(), RhiError> {
         self.egl
-            .make_current(self.display, None, None, Some(self.context))
+            .make_current(self.display, self.surface, self.surface, Some(self.context))
             .map_err(|e| err(format!("eglMakeCurrent failed: {e}")))
     }
 }
@@ -152,6 +213,9 @@ impl Drop for EglContext {
         // Best effort: a failure here means the driver is already gone, and
         // there is nothing useful to do about it during unwinding.
         let _ = self.egl.make_current(self.display, None, None, None);
+        if let Some(s) = self.surface {
+            let _ = self.egl.destroy_surface(self.display, s);
+        }
         let _ = self.egl.destroy_context(self.display, self.context);
         let _ = self.egl.terminate(self.display);
     }

@@ -91,7 +91,15 @@ dependencies = [
 [[package]]
 name = "mua-math"
 version = "2027.1.0"
-source = "git+https://github.com/MUAEngine/core?branch=main#49c7298f4ef7e832dccc964b58d52759915e5a24"
+source = "git+https://github.com/MUAEngine/core?branch=main#03abe005dac409cd3f4aa6c5b2391711bb9da71f"
+
+[[package]]
+name = "mua-platform"
+version = "2027.1.0"
+source = "git+https://github.com/MUAEngine/core?branch=main#03abe005dac409cd3f4aa6c5b2391711bb9da71f"
+dependencies = [
+ "libloading",
+]
 
 [[package]]
 name = "mua-rhi"
@@ -116,6 +124,7 @@ dependencies = [
  "khronos-egl",
  "libloading",
  "mua-math",
+ "mua-platform",
  "mua-rhi",
  "mua-rhi-cpu",
 ]

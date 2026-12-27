@@ -16,7 +16,8 @@ license      = "MIT"
 repository   = "https://github.com/MUAEngine/render"
 
 [workspace.dependencies]
-mua-math = { git = "https://github.com/MUAEngine/core", branch = "main" }
+mua-math     = { git = "https://github.com/MUAEngine/core", branch = "main" }
+mua-platform = { git = "https://github.com/MUAEngine/core", branch = "main" }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }

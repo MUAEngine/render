@@ -63,8 +63,9 @@ impl Texture for GlTexture {
 /// The OpenGL 4.3 device.
 pub struct GlDevice {
     gl: glow::Context,
-    // Held so the context lives as long as the device and is dropped after it.
-    _egl: EglContext,
+    /// Owns the EGL display, context and (when presenting) window surface.
+    /// Must outlive every GL object below it, which field order guarantees.
+    egl: EglContext,
     program: glow::Program,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
@@ -97,6 +98,140 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
 }
 
 impl GlDevice {
+    /// Creates a GL device that presents into a platform window.
+    ///
+    /// The window must outlive the device: the EGL surface refers to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::NoBackendAvailable`] when no GL 4.3 core context can
+    /// be created, or [`RhiError::Unsupported`] on a platform without window
+    /// presentation.
+    #[cfg(feature = "window")]
+    pub fn with_window(handle: mua_platform::RawHandle) -> Result<Self, RhiError> {
+        Self::from_context(EglContext::with_window(handle)?)
+    }
+
+    /// Presents the back buffer to the window, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::DeviceLost`] if the swap fails.
+    pub fn present(&mut self) -> Result<(), RhiError> {
+        self.egl.swap_buffers()
+    }
+
+    /// Draws into the window's default framebuffer rather than a texture.
+    ///
+    /// Window presentation and offscreen rendering are different enough that
+    /// conflating them would make both confusing: the default framebuffer has
+    /// no texture handle, cannot be sampled, and is resized by the window
+    /// manager rather than by the engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RhiError::Unsupported`] when the device is headless, or the
+    /// same validation errors as [`Device::draw_indexed`].
+    pub fn draw_to_window(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: Option<ClearValue>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+    ) -> Result<(), RhiError> {
+        if !self.egl.has_surface() {
+            return Err(RhiError::Unsupported {
+                operation: "drawing to a window on a headless device".to_owned(),
+                backend: "gl",
+            });
+        }
+        if call.indices.len() % 3 != 0 {
+            return Err(RhiError::InvalidDescriptor {
+                reason: format!(
+                    "index count {} is not a multiple of 3; indices describe triangles",
+                    call.indices.len()
+                ),
+            });
+        }
+        if let Some(&bad) = call.indices.iter().find(|&&i| i as usize >= call.vertices.len()) {
+            return Err(RhiError::OutOfBounds {
+                what: "vertex".to_owned(),
+                index: bad as usize,
+                limit: call.vertices.len(),
+            });
+        }
+
+        self.draw_calls += 1;
+        self.triangles_submitted += (call.indices.len() / 3) as u64;
+
+        let vertex_bytes: &[u8] = bytes_of(call.vertices);
+        let index_bytes: &[u8] = bytes_of(call.indices);
+        let mvp = transform.to_cols_array();
+
+        // SAFETY: context current with a window surface bound. Framebuffer 0
+        // is the default framebuffer, always complete. The byte slices
+        // reinterpret `#[repr(C)]` arrays that outlive the call.
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.viewport(
+                0,
+                0,
+                i32::try_from(width).unwrap_or(i32::MAX),
+                i32::try_from(height).unwrap_or(i32::MAX),
+            );
+            self.gl.enable(glow::DEPTH_TEST);
+            self.gl.depth_func(glow::LESS);
+            self.gl.depth_mask(true);
+
+            if let Some(ClearValue::Color { r, g, b, a }) = clear {
+                self.gl.clear_color(r, g, b, a);
+                self.gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            }
+
+            self.gl.front_face(glow::CCW);
+            match call.cull {
+                CullMode::None => self.gl.disable(glow::CULL_FACE),
+                CullMode::Back => {
+                    self.gl.enable(glow::CULL_FACE);
+                    self.gl.cull_face(glow::BACK);
+                }
+                CullMode::Front => {
+                    self.gl.enable(glow::CULL_FACE);
+                    self.gl.cull_face(glow::FRONT);
+                }
+            }
+
+            self.gl.bind_vertex_array(Some(self.vao));
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, vertex_bytes, glow::STREAM_DRAW);
+            self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.ebo));
+            self.gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                index_bytes,
+                glow::STREAM_DRAW,
+            );
+
+            self.gl.use_program(Some(self.program));
+            self.gl.uniform_matrix_4_f32_slice(Some(&glow::NativeUniformLocation(0)), false, &mvp);
+            self.gl.uniform_3_f32(
+                Some(&glow::NativeUniformLocation(1)),
+                self.light[0],
+                self.light[1],
+                self.light[2],
+            );
+            self.gl.uniform_1_f32(Some(&glow::NativeUniformLocation(2)), self.ambient);
+            self.gl.draw_elements(
+                glow::TRIANGLES,
+                i32::try_from(call.indices.len()).unwrap_or(i32::MAX),
+                glow::UNSIGNED_INT,
+                0,
+            );
+            self.gl.bind_vertex_array(None);
+        }
+        Ok(())
+    }
+
     /// Creates a headless GL device.
     ///
     /// # Errors
@@ -105,7 +240,10 @@ impl GlDevice {
     /// be created — no GPU, no driver, or a driver too old — with each failed
     /// step named.
     pub fn new() -> Result<Self, RhiError> {
-        let egl = EglContext::new()?;
+        Self::from_context(EglContext::new()?)
+    }
+
+    fn from_context(egl: EglContext) -> Result<Self, RhiError> {
         let gl = egl.load_gl();
 
         // SAFETY: the context is current, and every call below is a plain
@@ -136,7 +274,7 @@ impl GlDevice {
 
         let mut device = Self {
             gl,
-            _egl: egl,
+            egl,
             program,
             vao,
             vbo,

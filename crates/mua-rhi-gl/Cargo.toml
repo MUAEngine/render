@@ -13,9 +13,16 @@ repository.workspace   = true
 [dependencies]
 mua-math.workspace = true
 mua-rhi = { path = "../mua-rhi" }
+mua-platform = { git = "https://github.com/MUAEngine/core", branch = "main", optional = true }
 glow        = "0.16"
 khronos-egl = { version = "6", features = ["dynamic"] }
 libloading  = "0.8"
+
+[features]
+default = ["window"]
+# Presenting to a platform window. Without it the backend is headless-only,
+# which is all the parity tests need.
+window = ["dep:mua-platform"]
 
 [dev-dependencies]
 # The software rasterizer is the correctness oracle these tests compare against.
