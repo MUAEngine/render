@@ -65,16 +65,39 @@ make ci
 
 ## Status
 
-**Scaffold. No code yet.**
+**Working:** `mua-rhi` (traits and types, links no graphics library),
+`mua-rhi-null` (headless), `mua-rhi-cpu` (software rasterizer).
+45 tests, zero clippy warnings, `make ci` passing.
 
-Sequencing is deliberate, to control risk R3: **Vulkan only through
-`2027.03`.** Metal and D3D12 begin at `2027.09`, once the RHI has been loaded
-by real work and is unlikely to churn. Writing three backends against an
-unproven abstraction would mean rewriting three backends.
+The software rasterizer is real: perspective-correct, depth-tested,
+back-face-culled rasterization of indexed triangles with Lambertian shading.
+Its 13 integration tests assert on **actual pixel values** — a full-screen quad
+covers every pixel, a half-screen triangle covers 45–55% of the target, the
+nearer surface survives regardless of draw order, geometry behind the camera
+does not wrap around, and the same scene renders byte-identically twice.
 
-First deliverables: `mua-rhi` traits and `mua-rhi-null` at
-[`2027.01`](https://github.com/MUAEngine/docs/blob/main/analysis/08-roadmap.md); the Vulkan backend and a triangle at
-`2027.03`.
+**Not yet written:** the GL, Vulkan, Metal and D3D12 backends, and the frame
+graph.
+
+Sequencing is deliberate, to control risk R3. GL comes first as the
+compatibility and bring-up backend
+([ADR-0010](https://github.com/MUAEngine/docs/blob/main/adr/0010-configurable-backend-matrix.md)),
+then Vulkan at `2027.03`. Metal and D3D12 begin at `2027.09`, once the RHI has
+been loaded by real work and is unlikely to churn — writing three backends
+against an unproven abstraction would mean rewriting three backends.
+
+## Why there is a software rasterizer
+
+Not as a fallback for slow machines; it is far too slow for that.
+
+1. **It is the correctness oracle.** GPU backend output is compared against it,
+   so "the triangle looks wrong on Vulkan" becomes a testable claim.
+2. **It always works** — no driver, no SDK, no GPU, no display — so the render
+   path is covered by `make ci` on any machine. With no hosted CI
+   ([ADR-0005](https://github.com/MUAEngine/docs/blob/main/adr/0005-no-github-actions-local-ci.md))
+   that is the only automated coverage this layer gets.
+3. **It is readable.** The whole pipeline is a few hundred lines of plain
+   arithmetic, so what a GPU does opaquely can be inspected here.
 
 ## Open question
 
