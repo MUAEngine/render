@@ -97,7 +97,45 @@ GL is also **honestly ceiling-limited** — `capabilities()` reports no
 multi-threaded recording and no bindless, because GL has one implicit context
 and no descriptor model. It does not pretend otherwise.
 
-### Vulkan: device layer only
+### Vulkan: rendering works
+
+`mua-rhi-vulkan` implements `Device`: buffers, images, render passes, a cached
+graphics pipeline, command recording, submission, and readback. **It renders,
+and the output matches the software rasterizer.**
+
+```
+vulkan 1.4.325 — NVIDIA GeForce RTX 3060 (discrete, 12288 MB device-local)
+vulkan vs cpu: coverage 4504/4503, mean diff 0.00/255
+```
+
+One pixel of difference across the whole frame. That mattered more than usual
+here: **this machine has no `VK_LAYER_KHRONOS_validation`**, so Vulkan API
+misuse is silent — no error, no message, just wrong output. The oracle is the
+only check there is, which is exactly the role ADR-0010 gave it.
+
+Shaders compile with **`naga`**, not `glslc` or `shaderc`. That is deliberate:
+`naga` is pure Rust, so building this backend needs no Vulkan SDK and no system
+package. Anyone who can run `cargo build` can build it. Compiling at build time
+rather than checking in `.spv` blobs keeps the GLSL as the single source of
+truth.
+
+Vulkan's conventions — `[0,1]` clip depth, top-left framebuffer origin — are
+the ones the engine adopted, so this shader does **no** conversion where the GL
+one remaps `z` and the readback flips rows.
+
+**Honest limits, all stated in the source:**
+
+- **Offscreen only.** No swapchain, so nothing presents to a window yet.
+- **Submit-and-wait per operation.** Correct, but the CPU and GPU never
+  overlap. Real pipelining needs frames in flight and semaphores, which is the
+  frame graph's job.
+- **One allocation per resource.** Drivers cap total allocations (often 4096).
+  A suballocator is separate work, and doing it badly is worse than not yet.
+- **A conservative all-stages barrier** rather than tight stage masks, until
+  the frame graph can derive them from pass declarations.
+- **Framebuffers leak until the device drops.**
+
+### Vulkan device layer
 
 `mua-rhi-vulkan` implements instance creation, physical-device selection
 (discrete preferred), queue-family discovery, logical-device creation, and

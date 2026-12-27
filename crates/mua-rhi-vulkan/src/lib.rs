@@ -29,6 +29,11 @@
 //! backends; the RHI has now been loaded by real work through GL, which is
 //! what makes this one worth starting.
 
+mod commands;
 mod device;
+mod memory;
+mod pipeline;
+mod render;
 
 pub use device::{QueueFamilies, VulkanDevice, VulkanInfo};
+pub use render::{VulkanBuffer, VulkanTexture};

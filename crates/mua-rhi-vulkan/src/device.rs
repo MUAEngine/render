@@ -73,6 +73,37 @@ pub struct VulkanDevice {
     limits: vk::PhysicalDeviceLimits,
     features: vk::PhysicalDeviceFeatures,
     descriptor_indexing: bool,
+
+    // --- rendering ---
+    mem_props: vk::PhysicalDeviceMemoryProperties,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    /// One reusable command buffer. Submissions are serialized by a fence, so
+    /// one is enough until there is a frame graph to schedule several.
+    command_buffer: vk::CommandBuffer,
+    fence: vk::Fence,
+    vert_module: vk::ShaderModule,
+    frag_module: vk::ShaderModule,
+    cache: crate::pipeline::PipelineCache,
+    framebuffers: Vec<vk::Framebuffer>,
+    /// Direction light travels, unit length.
+    light: [f32; 3],
+    ambient: f32,
+    draw_calls: u64,
+    triangles_submitted: u64,
+}
+
+/// Compiled at build time by `naga`. See `build.rs`.
+const VERT_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mesh.vert.spv"));
+const FRAG_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mesh.frag.spv"));
+
+fn normalize3(v: [f32; 3]) -> [f32; 3] {
+    let len = v[0].mul_add(v[0], v[1].mul_add(v[1], v[2] * v[2])).sqrt();
+    if len <= 1.0e-6 {
+        [0.0, -1.0, 0.0]
+    } else {
+        [v[0] / len, v[1] / len, v[2] / len]
+    }
 }
 
 impl std::fmt::Debug for VulkanDevice {
@@ -179,34 +210,7 @@ impl VulkanDevice {
             RhiError::NoBackendAvailable { tried: tried.clone() }
         })?;
 
-        let mut best: Option<(
-            vk::PhysicalDevice,
-            vk::PhysicalDeviceProperties,
-            QueueFamilies,
-            u32,
-        )> = None;
-        for pd in physical {
-            // SAFETY: `pd` came from this instance.
-            let props = unsafe { instance.get_physical_device_properties(pd) };
-            // SAFETY: as above.
-            let families = unsafe { instance.get_physical_device_queue_family_properties(pd) };
-            let queues = Self::find_queues(&families);
-            if !queues.is_renderable() {
-                continue;
-            }
-            // Discrete first — the ranking a game wants by default.
-            let score = match props.device_type {
-                vk::PhysicalDeviceType::DISCRETE_GPU => 3,
-                vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
-                vk::PhysicalDeviceType::VIRTUAL_GPU => 1,
-                _ => 0,
-            };
-            if best.as_ref().is_none_or(|(_, _, _, s)| score > *s) {
-                best = Some((pd, props, queues, score));
-            }
-        }
-
-        let Some((pd, props, queues, _)) = best else {
+        let Some((pd, props, queues)) = Self::pick_device(&instance, &physical) else {
             // SAFETY: nothing was allocated from the instance.
             unsafe { instance.destroy_instance(None) };
             tried.push("vulkan: no physical device with a graphics queue".to_owned());
@@ -260,6 +264,23 @@ impl VulkanDevice {
             device_local_bytes,
         };
 
+        // SAFETY: the device was just created from `pd` on this instance.
+        let queue = unsafe { device.get_device_queue(graphics, 0) };
+        let mem_props = unsafe { instance.get_physical_device_memory_properties(pd) };
+
+        let setup = unsafe { Self::create_render_objects(&device, graphics) };
+        let (command_pool, command_buffer, fence, vert_module, frag_module) = match setup {
+            Ok(v) => v,
+            Err(e) => {
+                // SAFETY: nothing else was allocated from these handles.
+                unsafe {
+                    device.destroy_device(None);
+                    instance.destroy_instance(None);
+                }
+                return Err(e);
+            }
+        };
+
         Ok(Self {
             device,
             instance,
@@ -268,7 +289,210 @@ impl VulkanDevice {
             limits: props.limits,
             features,
             descriptor_indexing,
+            mem_props,
+            queue,
+            command_pool,
+            command_buffer,
+            fence,
+            vert_module,
+            frag_module,
+            cache: crate::pipeline::PipelineCache::default(),
+            framebuffers: Vec::new(),
+            light: normalize3([-0.4, -1.0, -0.6]),
+            ambient: 0.25,
+            draw_calls: 0,
+            triangles_submitted: 0,
         })
+    }
+
+    /// Creates the command pool, command buffer, fence and shader modules.
+    ///
+    /// # Safety
+    ///
+    /// `device` must be live and `graphics` a valid queue family on it.
+    unsafe fn create_render_objects(
+        device: &ash::Device,
+        graphics: u32,
+    ) -> Result<
+        (vk::CommandPool, vk::CommandBuffer, vk::Fence, vk::ShaderModule, vk::ShaderModule),
+        RhiError,
+    > {
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(graphics)
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        let pool = device
+            .create_command_pool(&pool_info, None)
+            .map_err(|e| RhiError::DeviceLost { reason: format!("vkCreateCommandPool: {e}") })?;
+
+        let alloc = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        let buffers = device.allocate_command_buffers(&alloc).map_err(|e| {
+            device.destroy_command_pool(pool, None);
+            RhiError::DeviceLost { reason: format!("vkAllocateCommandBuffers: {e}") }
+        })?;
+
+        let fence_info = vk::FenceCreateInfo::default();
+        let fence = device.create_fence(&fence_info, None).map_err(|e| {
+            device.destroy_command_pool(pool, None);
+            RhiError::DeviceLost { reason: format!("vkCreateFence: {e}") }
+        })?;
+
+        let make_module = |bytes: &[u8]| -> Result<vk::ShaderModule, RhiError> {
+            // SPIR-V is a stream of 32-bit words; a byte length not divisible
+            // by four means the blob is truncated.
+            if bytes.len() % 4 != 0 {
+                return Err(RhiError::DeviceLost {
+                    reason: format!("SPIR-V blob is {} bytes, not a multiple of 4", bytes.len()),
+                });
+            }
+            let words: Vec<u32> = bytes
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let info = vk::ShaderModuleCreateInfo::default().code(&words);
+            device
+                .create_shader_module(&info, None)
+                .map_err(|e| RhiError::DeviceLost { reason: format!("vkCreateShaderModule: {e}") })
+        };
+
+        let vert = match make_module(VERT_SPV) {
+            Ok(m) => m,
+            Err(e) => {
+                device.destroy_fence(fence, None);
+                device.destroy_command_pool(pool, None);
+                return Err(e);
+            }
+        };
+        let frag = match make_module(FRAG_SPV) {
+            Ok(m) => m,
+            Err(e) => {
+                device.destroy_shader_module(vert, None);
+                device.destroy_fence(fence, None);
+                device.destroy_command_pool(pool, None);
+                return Err(e);
+            }
+        };
+
+        Ok((pool, buffers[0], fence, vert, frag))
+    }
+
+    /// The raw logical device. Internal.
+    pub(crate) const fn raw_device(&self) -> &ash::Device {
+        &self.device
+    }
+
+    /// Memory properties. Internal.
+    pub(crate) const fn memory_properties(&self) -> &vk::PhysicalDeviceMemoryProperties {
+        &self.mem_props
+    }
+
+    /// Direction light travels. Internal.
+    pub(crate) const fn light(&self) -> [f32; 3] {
+        self.light
+    }
+
+    /// Ambient term. Internal.
+    pub(crate) const fn ambient(&self) -> f32 {
+        self.ambient
+    }
+
+    /// Sets the directional light. Normalized internally.
+    #[must_use]
+    pub fn with_light(mut self, direction: [f32; 3]) -> Self {
+        self.light = normalize3(direction);
+        self
+    }
+
+    /// Sets the ambient term, clamped to `[0, 1]`.
+    #[must_use]
+    pub fn with_ambient(mut self, ambient: f32) -> Self {
+        self.ambient = ambient.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Draw calls issued.
+    #[inline]
+    #[must_use]
+    pub const fn draw_calls(&self) -> u64 {
+        self.draw_calls
+    }
+
+    /// Triangles submitted.
+    #[inline]
+    #[must_use]
+    pub const fn triangles_submitted(&self) -> u64 {
+        self.triangles_submitted
+    }
+
+    /// Pipelines built so far. A count that grows every frame means the
+    /// pipeline cache key is wrong.
+    #[must_use]
+    pub fn pipeline_count(&self) -> usize {
+        self.cache.pipeline_count()
+    }
+
+    // --- internals used by the command module ---------------------------
+
+    pub(crate) const fn command_buffer_handle(&self) -> vk::CommandBuffer {
+        self.command_buffer
+    }
+    pub(crate) const fn fence_handle(&self) -> vk::Fence {
+        self.fence
+    }
+    pub(crate) const fn queue_handle(&self) -> vk::Queue {
+        self.queue
+    }
+    pub(crate) const fn shader_modules(&self) -> (vk::ShaderModule, vk::ShaderModule) {
+        (self.vert_module, self.frag_module)
+    }
+    pub(crate) fn cache_mut(&mut self) -> &mut crate::pipeline::PipelineCache {
+        &mut self.cache
+    }
+    /// Framebuffers are kept until the device is dropped. One per draw leaks
+    /// until then, which is acceptable only because this path is offscreen and
+    /// short-lived; the frame graph will own their lifetime.
+    pub(crate) fn track_framebuffer(&mut self, fb: vk::Framebuffer) {
+        self.framebuffers.push(fb);
+    }
+    pub(crate) fn count_draw(&mut self, triangles: usize) {
+        self.draw_calls += 1;
+        self.triangles_submitted += triangles as u64;
+    }
+
+    /// Picks the best physical device: discrete, then integrated, then any
+    /// renderable one. That ranking is what a game wants by default.
+    fn pick_device(
+        instance: &ash::Instance,
+        candidates: &[vk::PhysicalDevice],
+    ) -> Option<(vk::PhysicalDevice, vk::PhysicalDeviceProperties, QueueFamilies)> {
+        let mut best: Option<(
+            vk::PhysicalDevice,
+            vk::PhysicalDeviceProperties,
+            QueueFamilies,
+            u32,
+        )> = None;
+        for &pd in candidates {
+            // SAFETY: `pd` came from this instance.
+            let props = unsafe { instance.get_physical_device_properties(pd) };
+            // SAFETY: as above.
+            let families = unsafe { instance.get_physical_device_queue_family_properties(pd) };
+            let queues = Self::find_queues(&families);
+            if !queues.is_renderable() {
+                continue;
+            }
+            let score = match props.device_type {
+                vk::PhysicalDeviceType::DISCRETE_GPU => 3,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
+                vk::PhysicalDeviceType::VIRTUAL_GPU => 1,
+                _ => 0,
+            };
+            if best.as_ref().is_none_or(|(_, _, _, s)| score > *s) {
+                best = Some((pd, props, queues, score));
+            }
+        }
+        best.map(|(pd, props, queues, _)| (pd, props, queues))
     }
 
     /// Picks the best queue family for each role.
@@ -323,8 +547,11 @@ impl VulkanDevice {
     ///
     /// Not a hardcoded table: a caller that asks gets what this GPU actually
     /// supports, which is the point of a capability query.
+    ///
+    /// The [`mua_rhi::Device`] implementation layers on top of this, correcting
+    /// the fields whose answer depends on what is actually implemented.
     #[must_use]
-    pub fn capabilities(&self) -> Capabilities {
+    pub fn raw_capabilities(&self) -> Capabilities {
         Capabilities {
             multi_threaded_recording: true,
             bindless: self.descriptor_indexing,
@@ -371,6 +598,14 @@ impl Drop for VulkanDevice {
         // once, device before instance, after waiting for idle.
         unsafe {
             let _ = self.device.device_wait_idle();
+            for fb in &self.framebuffers {
+                self.device.destroy_framebuffer(*fb, None);
+            }
+            self.cache.destroy(&self.device);
+            self.device.destroy_shader_module(self.vert_module, None);
+            self.device.destroy_shader_module(self.frag_module, None);
+            self.device.destroy_fence(self.fence, None);
+            self.device.destroy_command_pool(self.command_pool, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
         }
@@ -408,7 +643,7 @@ mod tests {
     #[test]
     fn capabilities_come_from_the_device_not_a_table() {
         let Ok(d) = VulkanDevice::new() else { return };
-        let caps = d.capabilities();
+        let caps = d.raw_capabilities();
         assert!(caps.multi_threaded_recording, "Vulkan records from many threads");
         assert!(caps.explicit_barriers, "Vulkan barriers are the caller's job");
         assert!(caps.max_texture_size >= 4096, "max texture {}", caps.max_texture_size);

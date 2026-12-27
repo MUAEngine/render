@@ -13,7 +13,17 @@ repository.workspace   = true
 [dependencies]
 mua-math.workspace = true
 mua-rhi = { path = "../mua-rhi" }
-ash     = { version = "0.38", default-features = false, features = ["loaded"] }
+ash     = { version = "0.38", default-features = false, features = ["loaded", "debug"] }
+
+[dev-dependencies]
+# The software rasterizer is the oracle these tests compare against. With no
+# validation layers on this machine, it is the only check there is.
+mua-rhi-cpu = { path = "../mua-rhi-cpu" }
+
+[build-dependencies]
+# Pure Rust GLSL -> SPIR-V, so building this crate needs no Vulkan SDK and no
+# system shader compiler at all.
+naga = { version = "31", features = ["glsl-in", "spv-out", "wgsl-in"] }
 
 [lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }
