@@ -39,10 +39,12 @@
 mod animation;
 mod atlas;
 mod batch;
+mod billboard;
 pub mod font5x7;
 mod text;
 
 pub use animation::{Animator, Clip, Playback};
 pub use atlas::{Atlas, Region};
 pub use batch::{Camera2d, SpriteBatch};
+pub use billboard::{BillboardBatch, CameraBasis, Facing};
 pub use text::Font;

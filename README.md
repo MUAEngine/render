@@ -236,6 +236,23 @@ correctly under both.
 - **A non-finite `dt` does not freeze an animator** — one `NaN` would otherwise
   poison `elapsed` permanently.
 
+### Billboards: quads in world space that face the camera
+
+A muzzle flash, an impact spark, an explosion, a health bar, a distant tree.
+`BillboardBatch` is separate from `SpriteBatch` because its vertices are in
+**world** space and are drawn with the scene's view-projection — mixing them
+into one batch means one of the two gets the wrong matrix, which works until the
+camera moves.
+
+| Decision | Why |
+|----------|-----|
+| Two facings: **spherical** and **cylindrical** | An explosion has no up. A tree does — a spherical one tips over when the camera looks down at it, and a forest of tipping trees is unmistakable |
+| The camera basis is extracted **once per frame** | It is a transpose and three reads; doing it ten thousand times is ten thousand times more than once |
+| The basis comes from the view matrix's **rows** | A view matrix maps world to camera, so its rows are the camera's world axes. Reading the columns gives a basis that looks plausible and is wrong the moment the camera rotates |
+| Corners wind **counter-clockwise seen from the camera** | A billboard wound the other way is invisible under back-face culling, and that is how most of them are first written |
+| The normal faces the viewer | Or a lit backend leaves every explosion in shadow |
+| `sort_back_to_front` is **opt-in** | Transparent billboards blend wrongly near-to-far — the near one writes first and the far one blends on top of it. Depth testing does not fix that; depth *sorting* does. Opaque ones do not need it |
+
 ### The frame graph drives the RHI
 
 `mua-render` is the layer that was missing: the frame graph decided what runs

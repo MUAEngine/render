@@ -208,6 +208,16 @@ impl SpriteBatch {
         }
     }
 
+    /// Appends one vertex. For another batch type building on this one.
+    pub(crate) fn push_vertex(&mut self, vertex: Vertex) {
+        self.vertices.push(vertex);
+    }
+
+    /// Appends one index, already rebased.
+    pub(crate) fn push_index(&mut self, index: u32) {
+        self.indices.push(index);
+    }
+
     /// Adds an untextured rectangle.
     ///
     /// UVs of zero, so it samples the texture's first texel. A batch of these
