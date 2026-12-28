@@ -39,7 +39,9 @@
 //! ```
 
 mod frame;
+mod material;
 mod renderer;
 
 pub use frame::{Frame, PassKind, RenderPassBuilder, TextureHandle};
+pub use material::{Material, MaterialBatch, MaterialId, Materials, TextureId};
 pub use renderer::{FrameStats, RenderError, Renderer};
