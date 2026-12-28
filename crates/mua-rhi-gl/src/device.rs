@@ -171,6 +171,30 @@ impl GlDevice {
         self.draw_to_window_inner(width, height, clear, call, transform, Some(texture.handle))
     }
 
+    /// Draws over the window with no texture and no depth test.
+    ///
+    /// For 3D that must be visible through the scene rather than in it — an
+    /// editor's manipulator, a debug axis, a selection outline. A handle
+    /// buried inside the object it moves is a handle nobody can grab, so it
+    /// is drawn after everything else and tested against nothing.
+    ///
+    /// The caller owes the user consistency: whatever is drawn this way is
+    /// in front for picking purposes too, or the thing under the cursor and
+    /// the thing that responds are different things.
+    ///
+    /// # Errors
+    ///
+    /// As [`GlDevice::draw_to_window`].
+    pub fn draw_overlay(
+        &mut self,
+        width: u32,
+        height: u32,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+    ) -> Result<(), RhiError> {
+        self.draw_window_impl(width, height, None, call, transform, None, false)
+    }
+
     /// Draws over the window, ignoring depth.
     ///
     /// What a HUD wants. [`GlDevice::draw_to_window_textured`] depth-tests,

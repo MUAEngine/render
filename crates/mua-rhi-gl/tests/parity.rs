@@ -20,8 +20,8 @@
 
 use mua_math::{Mat4, Quat, Vec2, Vec3};
 use mua_rhi::{
-    ClearValue, CullMode, Device, DrawCall, TextureDesc, TextureFormat, TextureUsage, Vertex,
-    Viewport,
+    ClearValue, CullMode, Device, DrawCall, RhiError, TextureDesc, TextureFormat, TextureUsage,
+    Vertex, Viewport,
 };
 use mua_rhi_cpu::CpuDevice;
 use mua_rhi_gl::GlDevice;
@@ -583,4 +583,24 @@ fn an_untextured_draw_is_unchanged_now_that_sampling_exists() {
     let cpu_px = render(&mut cpu, &vertices, &indices, CullMode::Back);
     let diff = mean_abs_diff(&gl_px, &cpu_px);
     assert!(diff < 12.0, "untextured parity regressed: {diff:.2}/255");
+}
+
+#[test]
+fn an_overlay_on_a_headless_device_says_so_rather_than_drawing_nowhere() {
+    // `GlDevice::new` without a window has no surface. Both overlay paths must
+    // report that, not silently succeed — a draw that goes nowhere and returns
+    // `Ok` is indistinguishable from one that worked.
+    let Some(mut gl) = gl_device() else { return };
+    let (vertices, indices) = cube();
+    let call = DrawCall {
+        vertices: &vertices,
+        indices: &indices,
+        viewport: Viewport::full(64, 64),
+        cull: CullMode::Back,
+    };
+    let error = gl.draw_overlay(64, 64, &call, &Mat4::IDENTITY);
+    assert!(
+        matches!(error, Err(RhiError::Unsupported { .. })),
+        "headless overlay should be refused: {error:?}"
+    );
 }
