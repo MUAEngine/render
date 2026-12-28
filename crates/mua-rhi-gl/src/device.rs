@@ -171,6 +171,35 @@ impl GlDevice {
         self.draw_to_window_inner(width, height, clear, call, transform, Some(texture.handle))
     }
 
+    /// Draws over the window, ignoring depth.
+    ///
+    /// What a HUD wants. [`GlDevice::draw_to_window_textured`] depth-tests,
+    /// so a 2D overlay drawn after a 3D scene is occluded by whatever is in
+    /// front of its plane — which looks like the HUD flickering rather than
+    /// like a depth setting.
+    ///
+    /// # Errors
+    ///
+    /// As [`GlDevice::draw_to_window_textured`].
+    pub fn draw_overlay_textured(
+        &mut self,
+        width: u32,
+        height: u32,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: &GlTexture,
+    ) -> Result<(), RhiError> {
+        if texture.format.is_depth() {
+            return Err(RhiError::InvalidTarget {
+                reason: format!(
+                    "texture '{}' is a depth format; sampling needs colour",
+                    texture.label
+                ),
+            });
+        }
+        self.draw_window_impl(width, height, None, call, transform, Some(texture.handle), false)
+    }
+
     fn draw_to_window_inner(
         &mut self,
         width: u32,
@@ -179,6 +208,20 @@ impl GlDevice {
         call: &DrawCall<'_>,
         transform: &Mat4,
         sampled: Option<glow::Texture>,
+    ) -> Result<(), RhiError> {
+        self.draw_window_impl(width, height, clear, call, transform, sampled, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_window_impl(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: Option<ClearValue>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        sampled: Option<glow::Texture>,
+        depth: bool,
     ) -> Result<(), RhiError> {
         if !self.egl.has_surface() {
             return Err(RhiError::Unsupported {
@@ -220,9 +263,17 @@ impl GlDevice {
                 i32::try_from(width).unwrap_or(i32::MAX),
                 i32::try_from(height).unwrap_or(i32::MAX),
             );
-            self.gl.enable(glow::DEPTH_TEST);
-            self.gl.depth_func(glow::LESS);
-            self.gl.depth_mask(true);
+            if depth {
+                self.gl.enable(glow::DEPTH_TEST);
+                self.gl.depth_func(glow::LESS);
+                self.gl.depth_mask(true);
+            } else {
+                self.gl.disable(glow::DEPTH_TEST);
+                // And no depth writes either: an overlay that wrote depth
+                // would occlude the *next* frame's geometry, since the depth
+                // buffer outlives the draw that filled it.
+                self.gl.depth_mask(false);
+            }
 
             if let Some(ClearValue::Color { r, g, b, a }) = clear {
                 self.gl.clear_color(r, g, b, a);
