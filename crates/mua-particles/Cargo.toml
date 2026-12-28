@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-particles"
+description  = "MUA Engine — particle emitters: simulation, and drawing through billboards"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-math.workspace    = true
+mua-procgen.workspace = true
+mua-rhi    = { path = "../mua-rhi" }
+mua-sprite = { path = "../mua-sprite" }
+
+[lints]
+workspace = true
