@@ -9,6 +9,18 @@ use crate::atlas::{Atlas, Region};
 use crate::batch::SpriteBatch;
 use crate::font5x7;
 
+/// UVs of the white texel in the texture [`Font::built_in`] builds.
+///
+/// The same value as `Font::built_in().white_uv()`, without building a font to
+/// ask — which is what lets [`crate::SpriteBatch`] default to it.
+#[must_use]
+pub fn builtin_white_uv() -> (f32, f32, f32, f32) {
+    let count = f32::from(u16::from(font5x7::LAST_CHAR - font5x7::FIRST_CHAR + 1));
+    let glyph_width = font5x7::GLYPH_WIDTH as f32;
+    let u = (count * glyph_width + glyph_width * 0.5) / ((count + 1.0) * glyph_width);
+    (u, 0.5, u, 0.5)
+}
+
 /// A bitmap font: a texture layout plus metrics.
 ///
 /// Two ways to get one. [`Font::built_in`] describes the 5×7 font this crate
@@ -18,6 +30,13 @@ use crate::font5x7;
 #[derive(Clone, Debug)]
 pub struct Font {
     atlas: Atlas,
+    /// A cell of solid white, for quads that carry their own colour.
+    ///
+    /// One texture is bound for a whole batch, so a panel drawn in the same
+    /// batch as text still samples the font atlas. Without a white texel it
+    /// samples the gap between glyphs — transparent black — and a HUD panel
+    /// comes out black however it was coloured.
+    white: Option<Region>,
     glyph_width: u32,
     glyph_height: u32,
     first_char: u8,
@@ -32,15 +51,17 @@ impl Font {
     #[must_use]
     pub fn built_in() -> Self {
         let count = u32::from(font5x7::LAST_CHAR - font5x7::FIRST_CHAR + 1);
-        // One row, one glyph per cell. A single row keeps the arithmetic
-        // trivial and the texture is 475×7 — nothing a GPU notices.
+        // One row, one glyph per cell, plus one cell of white on the end. A
+        // single row keeps the arithmetic trivial and the texture is 480×7 —
+        // nothing a GPU notices.
         let mut font = Self::grid(
-            count * font5x7::GLYPH_WIDTH,
+            (count + 1) * font5x7::GLYPH_WIDTH,
             font5x7::GLYPH_HEIGHT,
             font5x7::GLYPH_WIDTH,
             font5x7::GLYPH_HEIGHT,
             font5x7::FIRST_CHAR,
         );
+        font.white = font.atlas.region(count as usize);
         font.tracking = 1.0;
         font.line_height = f32::from(u16::try_from(font5x7::GLYPH_HEIGHT).unwrap_or(7)) + 2.0;
         font
@@ -57,12 +78,36 @@ impl Font {
     ) -> Self {
         Self {
             atlas: Atlas::grid(texture_width, texture_height, glyph_width, glyph_height),
+            // Somebody else's sheet has no reserved white cell; a caller who
+            // knows better says so with `with_white`.
+            white: None,
             glyph_width: glyph_width.max(1),
             glyph_height: glyph_height.max(1),
             first_char,
             tracking: 0.0,
             line_height: glyph_height.max(1) as f32,
         }
+    }
+
+    /// Points the font at a region of its texture that is solid white.
+    ///
+    /// Only needed for a sheet this crate did not generate.
+    #[must_use]
+    pub const fn with_white(mut self, white: Region) -> Self {
+        self.white = Some(white);
+        self
+    }
+
+    /// UVs of a single white texel, for quads that are not glyphs.
+    ///
+    /// Degenerate on purpose — one texel, not the cell — so no amount of
+    /// filtering can reach a neighbouring glyph and fringe a panel's edge.
+    #[must_use]
+    pub fn white_uv(&self) -> Option<(f32, f32, f32, f32)> {
+        let white = self.white?;
+        let u = (white.x as f32 + white.width as f32 * 0.5) / self.atlas.width() as f32;
+        let v = (white.y as f32 + white.height as f32 * 0.5) / self.atlas.height() as f32;
+        Some((u, v, u, v))
     }
 
     /// Sets the gap between glyphs, in unscaled pixels.
@@ -171,6 +216,16 @@ impl Font {
                         let at = ((y * width) + origin_x + x) * 4;
                         pixels[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
                     }
+                }
+            }
+        }
+        // The white cell, which is why the texture has one more cell than the
+        // font has glyphs.
+        if let Some(white) = self.white {
+            for y in white.y..(white.y + white.height).min(height as u32) {
+                for x in white.x..(white.x + white.width).min(width as u32) {
+                    let at = ((y as usize * width) + x as usize) * 4;
+                    pixels[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
                 }
             }
         }
@@ -339,5 +394,46 @@ mod tests {
         let font = Font::grid(256, 128, 8, 16, 32);
         assert!(font.build_texture().is_none());
         assert_eq!(font.glyph_size(), (8, 16));
+    }
+    #[test]
+    fn the_atlas_has_a_white_cell_and_it_is_actually_white() {
+        // A HUD panel is a rectangle with no glyph behind it. Drawn in the
+        // same batch as text, it samples this texel — and if the texel is the
+        // gap between glyphs, which is transparent black, the panel is black
+        // whatever colour it was given.
+        let font = Font::built_in();
+        let (u, v, _, _) = font.white_uv().expect("the built-in font reserves one");
+        let pixels = font.build_texture().expect("built-in");
+        let width = font.atlas().width() as usize;
+        let x = (u * width as f32) as usize;
+        let y = (v * font.atlas().height() as f32) as usize;
+        let at = (y * width + x) * 4;
+        assert_eq!(&pixels[at..at + 4], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn the_white_cell_is_past_every_glyph() {
+        // Inside a glyph's cell it would show up in that character.
+        let font = Font::built_in();
+        let (u, ..) = font.white_uv().expect("reserved");
+        let last = font.region(font5x7::LAST_CHAR as char).expect("a region");
+        let right = (last.x + last.width) as f32 / font.atlas().width() as f32;
+        assert!(u > right, "white at {u} is not past the last glyph at {right}");
+    }
+
+    #[test]
+    fn the_shortcut_agrees_with_the_font() {
+        // `builtin_white_uv` exists so a batch need not build a font; it is
+        // only useful while it cannot drift from one.
+        let font = Font::built_in();
+        assert_eq!(builtin_white_uv(), font.white_uv().expect("reserved"));
+    }
+
+    #[test]
+    fn somebody_elses_sheet_has_no_white_cell_until_it_says_so() {
+        let font = Font::grid(128, 128, 8, 8, b' ');
+        assert!(font.white_uv().is_none());
+        let font = font.with_white(Region::new(120, 120, 8, 8));
+        assert!(font.white_uv().is_some());
     }
 }

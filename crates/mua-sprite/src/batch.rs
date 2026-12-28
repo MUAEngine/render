@@ -80,10 +80,26 @@ impl Camera2d {
 ///
 /// One batch holds one texture's worth of geometry. Two textures are two
 /// batches, or one atlas — which is what atlases are for.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SpriteBatch {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    /// Where an untextured quad samples from.
+    white_uv: (f32, f32, f32, f32),
+}
+
+impl Default for SpriteBatch {
+    fn default() -> Self {
+        Self {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            // The built-in font's white texel, because that is the texture the
+            // application loop binds unless told otherwise. A batch drawn
+            // against a different atlas says so with
+            // [`SpriteBatch::set_white_uv`].
+            white_uv: crate::text::builtin_white_uv(),
+        }
+    }
 }
 
 impl SpriteBatch {
@@ -93,6 +109,21 @@ impl SpriteBatch {
         Self::default()
     }
 
+    /// Points untextured quads at a white texel of the bound texture.
+    ///
+    /// One texture is bound per batch, so a rectangle still samples it. Aimed
+    /// at a texel that is not white, every [`SpriteBatch::rect`] comes out
+    /// that texel's colour — black, for the gap between glyphs.
+    pub fn set_white_uv(&mut self, uv: (f32, f32, f32, f32)) {
+        self.white_uv = uv;
+    }
+
+    /// Where untextured quads sample from.
+    #[must_use]
+    pub const fn white_uv(&self) -> (f32, f32, f32, f32) {
+        self.white_uv
+    }
+
     /// An empty batch with room for `quads` quads.
     ///
     /// A HUD rebuilt every frame should reserve once and [`SpriteBatch::clear`]
@@ -100,7 +131,11 @@ impl SpriteBatch {
     /// reallocations.
     #[must_use]
     pub fn with_capacity(quads: usize) -> Self {
-        Self { vertices: Vec::with_capacity(quads * 4), indices: Vec::with_capacity(quads * 6) }
+        Self {
+            vertices: Vec::with_capacity(quads * 4),
+            indices: Vec::with_capacity(quads * 6),
+            ..Self::default()
+        }
     }
 
     /// Empties it, keeping the allocation.
@@ -236,7 +271,7 @@ impl SpriteBatch {
     /// is drawn with no texture bound, or against a 1×1 white texture when it
     /// shares a draw with sprites.
     pub fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: [u8; 4]) {
-        self.quad(x, y, width, height, (0.0, 0.0, 0.0, 0.0), color);
+        self.quad(x, y, width, height, self.white_uv, color);
     }
 
     /// Adds a rectangle outline of `thickness` pixels, drawn inside the bounds.
@@ -395,5 +430,50 @@ mod tests {
         batch.clear();
         assert!(batch.is_empty());
         assert_eq!(batch.vertices.capacity(), capacity, "it reallocated");
+    }
+    #[test]
+    fn a_rectangle_samples_the_white_texel_not_the_corner() {
+        // UV (0, 0) is the top-left of the font atlas — the blank part of the
+        // first glyph — so a rectangle aimed there is drawn in nothing.
+        let mut batch = SpriteBatch::new();
+        batch.rect(0.0, 0.0, 10.0, 10.0, [200, 30, 30, 255]);
+        let uv = batch.vertices()[0].uv;
+        assert!(uv.x > 0.0, "{uv:?}");
+        assert_eq!((uv.x, uv.y), (batch.white_uv().0, batch.white_uv().1));
+    }
+
+    #[test]
+    fn every_corner_of_a_rectangle_samples_the_same_texel() {
+        // A degenerate UV: filtering across a cell edge would fringe the panel
+        // with whatever glyph sits next to the white cell.
+        let mut batch = SpriteBatch::new();
+        batch.rect(0.0, 0.0, 10.0, 10.0, [200, 30, 30, 255]);
+        let first = batch.vertices()[0].uv;
+        assert!(batch.vertices().iter().all(|v| v.uv == first));
+    }
+
+    #[test]
+    fn a_batch_can_be_pointed_at_another_atlas() {
+        let mut batch = SpriteBatch::new();
+        batch.set_white_uv((0.25, 0.75, 0.25, 0.75));
+        batch.rect(0.0, 0.0, 1.0, 1.0, [255; 4]);
+        assert!((batch.vertices()[0].uv.x - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clearing_keeps_the_white_texel() {
+        // Otherwise the first frame is right and every frame after it is black.
+        let mut batch = SpriteBatch::new();
+        batch.set_white_uv((0.25, 0.75, 0.25, 0.75));
+        batch.clear();
+        assert_eq!(batch.white_uv(), (0.25, 0.75, 0.25, 0.75));
+    }
+
+    #[test]
+    fn a_reserved_batch_is_pointed_at_the_white_texel_too() {
+        // `with_capacity` built its own struct literal, which is exactly how a
+        // default like this gets missed.
+        let batch = SpriteBatch::with_capacity(16);
+        assert_eq!(batch.white_uv(), SpriteBatch::new().white_uv());
     }
 }
