@@ -65,6 +65,7 @@ layout(location = 1) uniform vec3  u_light;    // direction light TRAVELS, unit
 layout(location = 2) uniform float u_ambient;
 layout(location = 3) uniform sampler2D u_texture;
 layout(location = 4) uniform int   u_textured; // 0 or 1
+layout(location = 5) uniform vec4  u_base_color; // material factor, white by default
 
 out vec4 o_color;
 
@@ -79,6 +80,12 @@ void main() {
     // Matching `mua_rhi_cpu` exactly is what keeps the parity test meaningful.
     vec4 texel = u_textured != 0 ? texture(u_texture, v_uv) : vec4(1.0);
 
-    o_color = vec4(v_color.rgb * texel.rgb * shade, v_color.a * texel.a);
+    // Three things multiply: the vertex colour, the material's base-colour
+    // factor, and its texture. That is what glTF means by the two base-colour
+    // fields, and a material that tints shared geometry needs the factor to be
+    // here rather than baked into the vertices.
+    vec4 base = v_color * u_base_color;
+
+    o_color = vec4(base.rgb * texel.rgb * shade, base.a * texel.a);
 }
 ";

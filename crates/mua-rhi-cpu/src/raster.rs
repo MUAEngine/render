@@ -23,7 +23,7 @@
 
 use crate::{to_u8, CpuDevice, CpuTexture};
 use mua_math::{Mat4, Vec2, Vec3};
-use mua_rhi::{CullMode, DrawCall, RhiError, TextureFilter, TextureUsage};
+use mua_rhi::{CullMode, DrawCall, MaterialParams, RhiError, TextureFilter, TextureUsage};
 
 /// A vertex after transformation, ready to rasterize.
 #[derive(Clone, Copy)]
@@ -159,6 +159,8 @@ struct Shading<'a> {
     ambient: f32,
     /// The texture to modulate by, if the draw bound one.
     texture: Option<&'a CpuTexture>,
+    /// The material's base-colour factor, white when the draw set none.
+    base_color: [f32; 4],
 }
 
 /// Samples an `Rgba8Unorm` texture, wrapping at the edges.
@@ -333,10 +335,15 @@ fn raster_triangle(
                 sample(texture, uv)
             });
 
-            target.data[o] = to_u8(channel(0) * texel[0] * shade);
-            target.data[o + 1] = to_u8(channel(1) * texel[1] * shade);
-            target.data[o + 2] = to_u8(channel(2) * texel[2] * shade);
-            target.data[o + 3] = to_u8(channel(3) * texel[3]);
+            // Three things multiply: the vertex colour, the material's
+            // base-colour factor and its texture. Matching the GL shader
+            // exactly is what keeps the parity test meaningful.
+            let base = |c: usize| channel(c) * shading.base_color[c];
+
+            target.data[o] = to_u8(base(0) * texel[0] * shade);
+            target.data[o + 1] = to_u8(base(1) * texel[1] * shade);
+            target.data[o + 2] = to_u8(base(2) * texel[2] * shade);
+            target.data[o + 3] = to_u8(base(3) * texel[3]);
             covered_any = true;
         }
     }
@@ -351,6 +358,7 @@ pub(crate) fn draw(
     call: &DrawCall<'_>,
     transform: &Mat4,
     texture: Option<&CpuTexture>,
+    material: &MaterialParams,
 ) -> Result<(), RhiError> {
     validate(target, depth.as_deref(), call)?;
 
@@ -366,7 +374,12 @@ pub(crate) fn draw(
     let w = f32::from(u16::try_from(vp.width).unwrap_or(u16::MAX));
     let h = f32::from(u16::try_from(vp.height).unwrap_or(u16::MAX));
     let transformed = transform_vertices(call, transform, vp, w, h);
-    let shading = Shading { light: device.light_direction, ambient: device.ambient, texture };
+    let shading = Shading {
+        light: device.light_direction,
+        ambient: device.ambient,
+        texture,
+        base_color: material.base_color,
+    };
     let bounds = (x_min, y_min, x_max, y_max);
 
     for tri in call.indices.chunks_exact(3) {

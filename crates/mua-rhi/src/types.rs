@@ -198,6 +198,50 @@ pub struct DrawCall<'a> {
     pub cull: CullMode,
 }
 
+/// Per-material constants a draw carries.
+///
+/// Small and `Copy` on purpose: this travels with every draw, and a material
+/// that needed an allocation to be passed would be a material nobody passes.
+///
+/// Normal, roughness and emissive maps belong here when they exist
+/// ([ADR-0013](https://github.com/MUAEngine/docs/blob/main/adr/0013-material-system.md)).
+/// Nothing implements them, so nothing declares them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialParams {
+    /// Multiplies the vertex colour and the bound texture, in that order.
+    ///
+    /// White leaves both alone, which is what makes it safe as a default: a
+    /// draw that knows nothing about materials renders exactly as it did
+    /// before materials existed.
+    pub base_color: [f32; 4],
+}
+
+impl Default for MaterialParams {
+    fn default() -> Self {
+        Self { base_color: [1.0; 4] }
+    }
+}
+
+impl MaterialParams {
+    /// A material of this colour.
+    #[must_use]
+    pub const fn new(base_color: [f32; 4]) -> Self {
+        Self { base_color }
+    }
+
+    /// `true` when this changes nothing, so a backend can skip the uniform.
+    ///
+    /// An exact comparison, deliberately: the question is whether a caller
+    /// passed the default, not whether a computed colour is nearly white. A
+    /// tolerance here would silently drop a tint of 0.999, which is a thing a
+    /// fade-in produces on its last frame.
+    #[must_use]
+    #[allow(clippy::float_cmp)]
+    pub fn is_identity(&self) -> bool {
+        self.base_color.iter().all(|c| *c == 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

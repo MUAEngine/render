@@ -52,7 +52,8 @@ pub use resource::{
     TextureUsage,
 };
 pub use types::{
-    BackendKind, Capabilities, ClearValue, CullMode, DrawCall, Rect, Vertex, Viewport,
+    BackendKind, Capabilities, ClearValue, CullMode, DrawCall, MaterialParams, Rect, Vertex,
+    Viewport,
 };
 
 use mua_math::Mat4;
@@ -189,6 +190,36 @@ pub trait Device: Sized {
     ) -> Result<(), RhiError> {
         let _ = texture;
         self.draw_indexed(target, depth, call, transform)
+    }
+
+    /// Draws with a texture and a material's constants.
+    ///
+    /// The one entry point a material system needs, and the reason
+    /// [`DrawCall`] did not grow a material field: adding one would have
+    /// broken every struct literal in every repository for a value most draws
+    /// never set.
+    ///
+    /// The default ignores the material and falls back, so a backend that has
+    /// not implemented materials draws geometry rather than nothing — visibly
+    /// untinted, which is a bug report rather than a blank screen.
+    ///
+    /// # Errors
+    ///
+    /// As [`Device::draw_indexed`].
+    fn draw_indexed_material(
+        &mut self,
+        target: &mut Self::Texture,
+        depth: Option<&mut Self::Texture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: Option<&Self::Texture>,
+        material: &MaterialParams,
+    ) -> Result<(), RhiError> {
+        let _ = material;
+        match texture {
+            Some(texture) => self.draw_indexed_textured(target, depth, call, transform, texture),
+            None => self.draw_indexed(target, depth, call, transform),
+        }
     }
 
     /// Blocks until all submitted work has completed.

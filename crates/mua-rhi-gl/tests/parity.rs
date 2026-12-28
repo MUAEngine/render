@@ -20,8 +20,8 @@
 
 use mua_math::{Mat4, Quat, Vec2, Vec3};
 use mua_rhi::{
-    ClearValue, CullMode, Device, DrawCall, RhiError, TextureDesc, TextureFormat, TextureUsage,
-    Vertex, Viewport,
+    ClearValue, CullMode, Device, DrawCall, MaterialParams, RhiError, TextureDesc, TextureFormat,
+    TextureUsage, Vertex, Viewport,
 };
 use mua_rhi_cpu::CpuDevice;
 use mua_rhi_gl::GlDevice;
@@ -603,4 +603,99 @@ fn an_overlay_on_a_headless_device_says_so_rather_than_drawing_nowhere() {
         matches!(error, Err(RhiError::Unsupported { .. })),
         "headless overlay should be refused: {error:?}"
     );
+}
+
+/// Renders with a material, through `draw_indexed_material`.
+fn render_material<D: Device>(
+    device: &mut D,
+    vertices: &[Vertex],
+    indices: &[u32],
+    material: &MaterialParams,
+) -> Vec<u8> {
+    let mut color = device
+        .create_texture(&TextureDesc {
+            label: "parity-color",
+            width: W,
+            height: H,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage::RENDER_TARGET | TextureUsage::COPY_SRC,
+        })
+        .expect("colour target");
+    let mut depth = device
+        .create_texture(&TextureDesc {
+            label: "parity-depth",
+            width: W,
+            height: H,
+            format: TextureFormat::Depth32Float,
+            usage: TextureUsage::RENDER_TARGET,
+        })
+        .expect("depth target");
+
+    device
+        .clear(&mut color, ClearValue::Color { r: BG[0], g: BG[1], b: BG[2], a: BG[3] })
+        .expect("clear colour");
+    device.clear(&mut depth, ClearValue::FAR).expect("clear depth");
+
+    device
+        .draw_indexed_material(
+            &mut color,
+            Some(&mut depth),
+            &DrawCall { vertices, indices, viewport: Viewport::full(W, H), cull: CullMode::Back },
+            &mvp(),
+            None,
+            material,
+        )
+        .expect("draw");
+    device.finish_blocking().expect("finish");
+    device.read_texture(&color).expect("readback")
+}
+
+#[test]
+fn a_material_tint_matches_the_oracle() {
+    // The oracle has to implement a feature in order to check it. If only GL
+    // multiplied by the base colour, every tinted material would be unverified
+    // and this test would pass by both sides being wrong in the same place.
+    let Some(mut gl) = gl_device() else { return };
+    let mut cpu =
+        CpuDevice::new().with_light(Vec3::new(LIGHT[0], LIGHT[1], LIGHT[2])).with_ambient(AMBIENT);
+
+    let (vertices, indices) = cube();
+    let material = MaterialParams::new([0.9, 0.35, 0.2, 1.0]);
+    let gl_px = render_material(&mut gl, &vertices, &indices, &material);
+    let cpu_px = render_material(&mut cpu, &vertices, &indices, &material);
+
+    assert_eq!(coverage(&gl_px), coverage(&cpu_px), "the same pixels are covered");
+    let diff = mean_abs_diff(&gl_px, &cpu_px);
+    assert!(diff <= 2.0, "mean difference {diff:.2}/255 between GL and the oracle");
+}
+
+#[test]
+fn a_white_material_changes_nothing() {
+    // The default has to be invisible, or every draw that knows nothing about
+    // materials changes the moment materials exist.
+    let Some(mut gl) = gl_device() else { return };
+    let (vertices, indices) = cube();
+    let plain = render(&mut gl, &vertices, &indices, CullMode::Back);
+    let white = render_material(&mut gl, &vertices, &indices, &MaterialParams::default());
+    assert_eq!(plain, white, "an identity material is not a different image");
+}
+
+#[test]
+fn a_tint_actually_tints() {
+    // Guards the opposite failure from the parity test: both backends could
+    // agree by both ignoring the material.
+    let Some(mut gl) = gl_device() else { return };
+    let (vertices, indices) = cube();
+    let plain = render_material(&mut gl, &vertices, &indices, &MaterialParams::default());
+    let red =
+        render_material(&mut gl, &vertices, &indices, &MaterialParams::new([1.0, 0.0, 0.0, 1.0]));
+    assert_ne!(plain, red, "the base colour reached the shader");
+
+    // And it is the green and blue channels that went, not a global darkening.
+    let green_before: u64 = plain.chunks_exact(4).map(|p| u64::from(p[1])).sum();
+    let green_after: u64 = red.chunks_exact(4).map(|p| u64::from(p[1])).sum();
+    let red_before: u64 = plain.chunks_exact(4).map(|p| u64::from(p[0])).sum();
+    let red_after: u64 = red.chunks_exact(4).map(|p| u64::from(p[0])).sum();
+    assert!(green_after < green_before, "green was multiplied by zero");
+    assert_eq!(red_after, red_before, "red was multiplied by one");
 }

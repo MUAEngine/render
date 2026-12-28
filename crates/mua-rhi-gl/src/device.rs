@@ -9,7 +9,7 @@ use glow::HasContext;
 use mua_math::Mat4;
 use mua_rhi::{
     BackendKind, Buffer, BufferDesc, BufferUsage, Capabilities, ClearValue, CullMode, Device,
-    DrawCall, RhiError, Texture, TextureDesc, TextureFormat, TextureUsage, Vertex,
+    DrawCall, MaterialParams, RhiError, Texture, TextureDesc, TextureFormat, TextureUsage, Vertex,
 };
 
 use crate::context::EglContext;
@@ -192,7 +192,16 @@ impl GlDevice {
         call: &DrawCall<'_>,
         transform: &Mat4,
     ) -> Result<(), RhiError> {
-        self.draw_window_impl(width, height, None, call, transform, None, false)
+        self.draw_window_impl(
+            width,
+            height,
+            None,
+            call,
+            transform,
+            None,
+            false,
+            &MaterialParams::default(),
+        )
     }
 
     /// Draws over the window, ignoring depth.
@@ -221,7 +230,16 @@ impl GlDevice {
                 ),
             });
         }
-        self.draw_window_impl(width, height, None, call, transform, Some(texture.handle), false)
+        self.draw_window_impl(
+            width,
+            height,
+            None,
+            call,
+            transform,
+            Some(texture.handle),
+            false,
+            &MaterialParams::default(),
+        )
     }
 
     fn draw_to_window_inner(
@@ -233,7 +251,62 @@ impl GlDevice {
         transform: &Mat4,
         sampled: Option<glow::Texture>,
     ) -> Result<(), RhiError> {
-        self.draw_window_impl(width, height, clear, call, transform, sampled, true)
+        self.draw_window_impl(
+            width,
+            height,
+            clear,
+            call,
+            transform,
+            sampled,
+            true,
+            &MaterialParams::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Draws to the window with one material's texture and constants.
+    ///
+    /// The entry point a material system draws through: called once per
+    /// material, with `clear` on the first call of a frame and `None`
+    /// afterwards so each material adds to the frame rather than replacing it.
+    ///
+    /// `texture` is optional because a material without a map is still a
+    /// material — an untextured one tinted by its base colour.
+    ///
+    /// # Errors
+    ///
+    /// As [`GlDevice::draw_to_window`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_to_window_material(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: Option<ClearValue>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: Option<&GlTexture>,
+        material: &MaterialParams,
+    ) -> Result<(), RhiError> {
+        if let Some(texture) = texture {
+            if texture.format.is_depth() {
+                return Err(RhiError::InvalidTarget {
+                    reason: format!(
+                        "texture '{}' is a depth format; sampling needs colour",
+                        texture.label
+                    ),
+                });
+            }
+        }
+        self.draw_window_impl(
+            width,
+            height,
+            clear,
+            call,
+            transform,
+            texture.map(|t| t.handle),
+            true,
+            material,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -246,6 +319,7 @@ impl GlDevice {
         transform: &Mat4,
         sampled: Option<glow::Texture>,
         depth: bool,
+        material: &MaterialParams,
     ) -> Result<(), RhiError> {
         if !self.egl.has_surface() {
             return Err(RhiError::Unsupported {
@@ -341,6 +415,8 @@ impl GlDevice {
             self.gl.uniform_1_i32(Some(&glow::NativeUniformLocation(3)), 0);
             self.gl
                 .uniform_1_i32(Some(&glow::NativeUniformLocation(4)), i32::from(sampled.is_some()));
+            let [r, g, b, a] = material.base_color;
+            self.gl.uniform_4_f32(Some(&glow::NativeUniformLocation(5)), r, g, b, a);
             self.gl.draw_elements(
                 glow::TRIANGLES,
                 i32::try_from(call.indices.len()).unwrap_or(i32::MAX),
@@ -868,7 +944,14 @@ impl Device for GlDevice {
         call: &DrawCall<'_>,
         transform: &Mat4,
     ) -> Result<(), RhiError> {
-        self.draw_inner(target, depth.map(|d| &*d), call, transform, None)
+        self.draw_inner(
+            target,
+            depth.map(|d| &*d),
+            call,
+            transform,
+            None,
+            &MaterialParams::default(),
+        )
     }
 
     fn draw_indexed_textured(
@@ -889,7 +972,14 @@ impl Device for GlDevice {
                 ),
             });
         }
-        self.draw_inner(target, depth.map(|d| &*d), call, transform, Some(texture.handle))
+        self.draw_inner(
+            target,
+            depth.map(|d| &*d),
+            call,
+            transform,
+            Some(texture.handle),
+            &MaterialParams::default(),
+        )
     }
 
     fn upload_texture(&mut self, texture: &mut Self::Texture, data: &[u8]) -> Result<(), RhiError> {
@@ -937,6 +1027,25 @@ impl Device for GlDevice {
             self.gl.bind_texture(glow::TEXTURE_2D, None);
         }
         Ok(())
+    }
+
+    fn draw_indexed_material(
+        &mut self,
+        target: &mut Self::Texture,
+        depth: Option<&mut Self::Texture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: Option<&Self::Texture>,
+        material: &MaterialParams,
+    ) -> Result<(), RhiError> {
+        self.draw_inner(
+            target,
+            depth.map(|d| &*d),
+            call,
+            transform,
+            texture.map(|t| t.handle),
+            material,
+        )
     }
 
     fn set_texture_filter(
@@ -1048,6 +1157,7 @@ impl GlDevice {
         call: &DrawCall<'_>,
         transform: &Mat4,
         sampled: Option<glow::Texture>,
+        material: &MaterialParams,
     ) -> Result<(), RhiError> {
         let fbo = Self::check_target(target)?;
         let depth_handle = Self::validate_draw(target, depth, call)?;
@@ -1141,6 +1251,8 @@ impl GlDevice {
             self.gl.uniform_1_i32(Some(&glow::NativeUniformLocation(3)), 0);
             self.gl
                 .uniform_1_i32(Some(&glow::NativeUniformLocation(4)), i32::from(sampled.is_some()));
+            let [r, g, b, a] = material.base_color;
+            self.gl.uniform_4_f32(Some(&glow::NativeUniformLocation(5)), r, g, b, a);
 
             self.gl.draw_elements(
                 glow::TRIANGLES,

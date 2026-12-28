@@ -29,7 +29,7 @@
 //! # Example
 //!
 //! ```
-//! use mua_rhi::{ClearValue, Device, TextureDesc, TextureFormat, TextureUsage};
+//! use mua_rhi::{ClearValue, Device, TextureDesc, TextureFormat, TextureUsage, MaterialParams};
 //! use mua_rhi_cpu::CpuDevice;
 //!
 //! let mut device = CpuDevice::new();
@@ -56,7 +56,7 @@ pub use image::write_ppm;
 use mua_math::{Mat4, Vec3};
 use mua_rhi::{
     BackendKind, Buffer, BufferDesc, BufferUsage, Capabilities, ClearValue, Device, DrawCall,
-    RhiError, Texture, TextureDesc, TextureFilter, TextureFormat, TextureUsage,
+    MaterialParams, RhiError, Texture, TextureDesc, TextureFilter, TextureFormat, TextureUsage,
 };
 
 /// A buffer held in host memory.
@@ -357,7 +357,7 @@ impl Device for CpuDevice {
         transform: &Mat4,
     ) -> Result<(), RhiError> {
         self.draw_calls += 1;
-        raster::draw(self, target, depth, call, transform, None)
+        raster::draw(self, target, depth, call, transform, None, &MaterialParams::default())
     }
 
     fn draw_indexed_textured(
@@ -380,7 +380,38 @@ impl Device for CpuDevice {
         // Borrowed immutably while the target is borrowed mutably, so a draw
         // cannot sample the surface it is writing to — the one case that would
         // read half-written pixels.
-        raster::draw(self, target, depth, call, transform, Some(texture))
+        raster::draw(
+            self,
+            target,
+            depth,
+            call,
+            transform,
+            Some(texture),
+            &MaterialParams::default(),
+        )
+    }
+
+    fn draw_indexed_material(
+        &mut self,
+        target: &mut Self::Texture,
+        depth: Option<&mut Self::Texture>,
+        call: &DrawCall<'_>,
+        transform: &Mat4,
+        texture: Option<&Self::Texture>,
+        material: &MaterialParams,
+    ) -> Result<(), RhiError> {
+        if let Some(texture) = texture {
+            if texture.format != TextureFormat::Rgba8Unorm {
+                return Err(RhiError::InvalidTarget {
+                    reason: format!(
+                        "texture '{}' is {:?}; sampling needs Rgba8Unorm",
+                        texture.label, texture.format
+                    ),
+                });
+            }
+        }
+        self.draw_calls += 1;
+        raster::draw(self, target, depth, call, transform, texture, material)
     }
 
     fn set_texture_filter(
