@@ -218,6 +218,18 @@ impl SpriteBatch {
         self.indices.push(index);
     }
 
+    /// Appends another batch's geometry, rebasing its indices.
+    ///
+    /// For a caller that builds its UI in one batch and submits through
+    /// another — the editor draws into its own and hands it to the
+    /// application loop. Only correct when both are drawn with the **same**
+    /// matrix, which the compiler cannot check.
+    pub fn append(&mut self, other: &Self) {
+        let base = self.vertices.len() as u32;
+        self.vertices.extend_from_slice(&other.vertices);
+        self.indices.extend(other.indices.iter().map(|i| base + i));
+    }
+
     /// Adds an untextured rectangle.
     ///
     /// UVs of zero, so it samples the texture's first texel. A batch of these
