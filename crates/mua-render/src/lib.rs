@@ -41,7 +41,9 @@
 mod frame;
 mod material;
 mod renderer;
+mod skin;
 
 pub use frame::{Frame, PassKind, RenderPassBuilder, TextureHandle};
 pub use material::{Material, MaterialBatch, MaterialId, Materials, TextureId};
 pub use renderer::{FrameStats, RenderError, Renderer};
+pub use skin::{skin_into, SkinnedMesh};
